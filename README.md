@@ -16,7 +16,8 @@ stay on the machine that produced them (see
 | `expresin-pipeline/` | FastAPI backend + core Python pipeline: L1/L2 table recognition, canonical long-table materialization, derived-quantity computation, record-template fill/export, user auth (`server/auth.py`), NAS publishing (`src/nas_adapter.py`) |
 | `expresin-pipeline/config/templates/` | Per-experiment-type metadata/fill JSON configs: batch, column and four electrochemical variants (single-cell, two-chamber, three-chamber, bipolar) |
 | `expresin-pipeline/config/record_templates/` | Record-table layouts; electrochemical variants use one block per chamber × ion with a row-level initial-concentration column |
-| `expresin-portal/` | Vue 3 + Vite frontend workbench: welcome/sign-in, full-height hover navigation, modular personal workspace, AI growth reports, experiment setup, recognition review, archive, admin console, API docs |
+| `expresin-portal/` | Vue 3 + Vite frontend workbench: welcome/sign-in, full-height hover navigation, modular personal workspace, AI growth reports, experiment setup, recognition review, archive, admin console, API docs, and the Jarvis glass-orb voice console |
+| `expresin-voice/` | StepAudio realtime voice gateway (port 8010): ticket-authenticated WebSocket bridge, server VAD, ASR/TTS streaming and ExpResin tool calls; keeps provider keys server-side |
 | `docs/` | Living documents, organized by purpose: |
 | `docs/product/` | Product scope and planning: `ExpResin-PRD.md`, `ExpResin-Project-Roadmap-v2.0.md` |
 | `docs/design/` | UI design: `ExpResin-UI-Design-Spec-v1.0.md`, `ExpResin-UI-Upgrade-Plan-v2.0.md`, `design-changelog.md` |
@@ -97,6 +98,16 @@ directories are needed to build or start the stack.
   saturation threshold with linear interpolation between adjacent samples, shows
   per-series metrics, and exports SVG, 2× PNG or CSV. Experiments without usable
   sample rows get an explicit state; demo data is never substituted.
+- **Jarvis voice assistant**: a full-screen `/jarvis` page renders a WebGL glass
+  orb that reacts to live microphone and playback levels, with centred live
+  captions, a growing composer, voice/colour settings and a JARVIS status capsule.
+  The browser exchanges its login token for a one-time ticket from
+  `expresin-voice`, so the StepFun key never reaches the client. A draggable
+  floating orb is available on `/`, `/setup`, `/recognize` and `/archive`; hover
+  reveals mic and exit actions, a long press closes it, a long press on any page
+  area summons it at the pointer, and it morphs into a compact composer. When the
+  voice bridge is offline, submissions fall back to the portal chat and the reply
+  is spoken locally.
 - **Portal UI**: warm, token-driven design system
   (`expresin-portal/src/styles/tokens.css`). The four primary destinations live in
   a full-height left navigation drawer opened from the ExpResin brand; it overlays
@@ -152,7 +163,27 @@ column experiment with sample rows, confirm the influent concentration C₀, cho
 BV or effluent volume and the 5%/10% breakthrough threshold, then export SVG, PNG
 or CSV. The chart reports breakthrough and saturation points per analyte group.
 
+### Voice gateway (port 8010, optional)
+
+The Jarvis orb needs the StepAudio bridge. Add `STEPFUN_API_KEY` to the
+repository-root `.env` first — the key stays server-side and is never exposed to
+the browser.
+
+```bash
+.\expresin-voice\.venv\Scripts\python.exe -m uvicorn stepfun_server:app --app-dir expresin-voice --host 127.0.0.1 --port 8010
+```
+
+Without a key, `GET /api/voice/status` reports `configured:false`; the orb still
+renders but cannot open a live session. Set `VITE_VOICE_API_BASE` in the portal
+to override the default `http://127.0.0.1:8010`.
+
 ## API Overview
+
+Voice gateway (`expresin-voice`, port 8010, outside the `/v1` API):
+
+- `GET  /api/voice/status` (configuration and missing environment variables)
+- `POST /api/voice/session` (bearer token → one-time ticket + `ws_url`)
+- `WS   /api/voice/stream` (ticket-authenticated StepAudio proxy)
 
 Auth & admin:
 
@@ -193,6 +224,7 @@ python expresin-pipeline/scripts/smoke_session_drafts.py
 python expresin-pipeline/scripts/smoke_store_concurrency.py
 python expresin-pipeline/scripts/smoke_canonical_breakthrough.py
 python -m compileall -q expresin-pipeline/server/app.py expresin-pipeline/server/services.py expresin-pipeline/server/store.py
+python -m unittest discover -s expresin-voice/tests
 cd expresin-portal
 npm run test:curve
 npm run build

@@ -6,7 +6,7 @@
 - `FastAPI /messages`：沿用现有 DeepSeek 字段抽取、单位校验和草稿保存；
 - `FastAPI /reason`：按需 DeepSeek 科研推理，不修改实验字段；
 - 本地 WebSocket 桥：保护 StepFun API Key，执行三个业务工具；
-- `Vue /voice-lab`：独立验证页，玻璃语音球、字幕和实验草稿同步。
+- `Vue /jarvis`：独立验证页，玻璃语音球、字幕和实验草稿同步。
 
 ## 当前模型与费用
 
@@ -63,7 +63,7 @@ cd expresin-portal
 登录后打开：
 
 ```text
-http://127.0.0.1:5173/#/voice-lab
+http://127.0.0.1:5173/#/jarvis
 ```
 
 ## 浏览器到 StepFun 的实际链路
