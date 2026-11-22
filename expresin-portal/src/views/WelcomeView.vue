@@ -131,7 +131,7 @@ onBeforeUnmount(() => {
     <div class="hero">
       <!-- 1. 品牌标识 -->
       <div class="brand reveal" style="--d: 60ms">
-        <img class="logo" src="/logo.png" alt="ExpResin" />
+        <img class="logo" src="/logo-128.png" alt="ExpResin" />
         <span class="wordmark">ExpResin</span>
       </div>
 

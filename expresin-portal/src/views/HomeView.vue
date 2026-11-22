@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, shallowRef } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { api } from '../data/api.js'
 import { auth } from '../data/auth.js'
@@ -11,7 +11,6 @@ import {
 } from '../data/session.js'
 import { useToast } from '../composables/useToast.js'
 import { useI18n } from '../composables/useI18n.js'
-import CurveBuilder from '../components/CurveBuilder.vue'
 
 const router = useRouter()
 const { show } = useToast()
@@ -44,6 +43,43 @@ const modules = [
 
 const activeModule = ref('growth')
 const currentModule = computed(() => modules.find((m) => m.id === activeModule.value) || modules[0])
+
+/* 曲线工作区约 34KB，只在用户真正进入该模块时下载；悬停/聚焦标签会提前预热。 */
+const CurveView = shallowRef(null)
+const curveFailed = ref(false)
+let curveImport = null
+
+function loadCurveView() {
+  if (CurveView.value) return Promise.resolve(CurveView.value)
+  if (!curveImport) {
+    curveImport = import('../components/CurveBuilder.vue')
+      .then(({ default: component }) => {
+        CurveView.value = component
+        curveFailed.value = false
+        return component
+      })
+      .catch((error) => {
+        curveImport = null
+        curveFailed.value = true
+        throw error
+      })
+  }
+  return curveImport
+}
+
+function warmCurveView() {
+  loadCurveView().catch(() => {})
+}
+
+function selectModule(id) {
+  activeModule.value = id
+  if (id === 'curve') warmCurveView()
+}
+
+function retryCurve() {
+  curveFailed.value = false
+  warmCurveView()
+}
 
 const EXPERIMENT_TYPES = [
   { value: 'batch', label: '批次实验' },
@@ -287,7 +323,9 @@ onMounted(async () => {
           :class="{ 'is-active': activeModule === module.id }"
           type="button"
           :aria-pressed="activeModule === module.id"
-          @click="activeModule = module.id"
+          @mouseenter="module.id === 'curve' && warmCurveView()"
+          @focus="module.id === 'curve' && warmCurveView()"
+          @click="selectModule(module.id)"
         >
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path :d="module.icon" />
@@ -577,13 +615,28 @@ onMounted(async () => {
               </section>
             </div>
 
-            <CurveBuilder
-              v-else
+            <component
+              :is="CurveView"
+              v-else-if="CurveView"
               :experiments="ownArchive"
               :online="session.online"
               :loading="session.archiveLoading"
               :error="session.lastArchiveError"
             />
+            <div v-else class="state-block" role="status">
+              <span v-if="!curveFailed" class="spinner" aria-hidden="true"></span>
+              <h3>{{ curveFailed ? $t('曲线工作区加载失败') : $t('正在准备曲线工作区') }}</h3>
+              <p>
+                {{
+                  curveFailed
+                    ? $t('未能下载曲线模块，请检查网络后重试。')
+                    : $t('首次进入只加载曲线模块，之后切换会直接复用。')
+                }}
+              </p>
+              <button v-if="curveFailed" class="btn btn-ghost" type="button" @click="retryCurve">
+                {{ $t('重试') }}
+              </button>
+            </div>
           </div>
         </Transition>
       </section>
@@ -671,11 +724,16 @@ onMounted(async () => {
   transition: background var(--duration-fast) var(--ease-standard),
     border-color var(--duration-fast) var(--ease-standard),
     color var(--duration-fast) var(--ease-standard),
-    box-shadow var(--duration-fast) var(--ease-standard);
+    box-shadow var(--duration-fast) var(--ease-standard),
+    transform var(--duration-fast) var(--ease-standard);
 }
 .module-tab:hover {
   color: var(--text-primary);
   background: color-mix(in srgb, var(--bg-card) 55%, transparent);
+  transform: translate3d(0, -1px, 0);
+}
+.module-tab:active {
+  transform: translate3d(0, 0, 0) scale(0.995);
 }
 .module-tab.is-active {
   border-color: var(--border-subtle);

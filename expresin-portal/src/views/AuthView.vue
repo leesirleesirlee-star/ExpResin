@@ -169,7 +169,7 @@ async function submitChange() {
       </button>
 
       <RouterLink to="/welcome" class="brand" :aria-label="t('返回欢迎页')">
-        <img class="logo" src="/logo.png" alt="ExpResin" />
+        <img class="logo" src="/logo-128.png" alt="ExpResin" />
         <span class="brand-name">ExpResin</span>
       </RouterLink>
 

@@ -457,6 +457,17 @@ class MessageIn(BaseModel):
     text: str
 
 
+class VoiceReasonIn(BaseModel):
+    """语音链路的按需科研推理请求。
+
+    与 /messages 刻意分离：这里只做分析，不抽取字段、不改实验草稿，
+    避免用户随口问一个科学问题时意外写入实验参数。
+    """
+
+    question: str
+    focus: str | None = None
+
+
 class ConfirmIn(BaseModel):
     experiment_id: str | None = None
     fields: list[dict] | None = None
@@ -771,6 +782,87 @@ def post_message(
         "extracted": extracted,
         "missing": missing,
         "form_state": form_state(sid),
+    }
+
+
+@app.post("/portal/assistant/sessions/{sid}/reason")
+def voice_reason(
+    sid: str, payload: VoiceReasonIn, user: dict = Depends(auth.get_current_user)
+) -> dict:
+    """供语音 Agent 调用的按需科研推理。
+
+    返回一段适合直接朗读的中文摘要；详细推理留在模型内部，不写回草稿。
+    这个接口使用 DeepSeek，只在用户提出配方比较、原因分析等复杂问题时调用，
+    普通追问和字段录入仍由实时语音模型 + 既有 /messages 完成。
+    """
+    _owned_session(sid, user)
+    question = str(payload.question or "").strip()
+    if not question:
+        raise HTTPException(status_code=422, detail="问题不能为空")
+    if len(question) > 2000:
+        raise HTTPException(status_code=422, detail="问题过长，最多 2000 字")
+
+    template = TEMPLATES["expresin_template_v1"]
+    drafts = store.get_draft_map(sid)
+    missing = compute_missing(template, drafts, "pre")
+    filled = []
+    for path, draft in drafts.items():
+        value = str(draft.get("value") or "").strip()
+        if not value:
+            continue
+        field = field_index(template).get(path, {})
+        unit = draft.get("unit") or field.get("unit") or ""
+        filled.append(f"{field.get('label') or path}：{value}{(' ' + str(unit)) if unit else ''}")
+    context = "；".join(filled[:24]) or "当前实验草稿尚未填写具体参数"
+    missing_text = "、".join(item["label"] for item in missing[:8]) or "无"
+    focus = str(payload.focus or "").strip()
+    focus_text = f"\n本次特别关注：{focus}" if focus else ""
+
+    system_prompt = (
+        "你是 ExpResin 的科研推理助手。你需要基于用户提供的实验草稿回答科学问题。"
+        "只输出适合语音播报的简体中文，控制在 120 到 220 字，结论先行，不要 Markdown、表格或公式块。"
+        "不得编造实验中没有的数值、文献或因果关系；证据不足时要明确说明缺少什么数据。"
+        "如果问题涉及危险操作，先给出明确的安全提醒。"
+    )
+    user_prompt = (
+        f"当前实验草稿：{context}\n"
+        f"仍缺失的必填字段：{missing_text}{focus_text}\n\n"
+        f"用户问题：{question}"
+    )
+
+    started = datetime.now()
+    try:
+        with llm_client() as client:
+            response = client.chat(
+                [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+                tier="pro",
+                temperature=0.2,
+                max_tokens=2048,
+                timeout=60,
+                max_retries=1,
+            )
+    except Exception as exc:  # noqa: BLE001 - 外部模型失败转为可读的 502
+        raise HTTPException(status_code=502, detail=f"DeepSeek 推理失败: {exc}") from exc
+
+    answer = str(response.content or "").strip()
+    if not answer:
+        raise HTTPException(status_code=502, detail="DeepSeek 返回了空回答")
+
+    store.add_message(sid, "user", question, meta={"source": "voice_reason"})
+    store.add_message(
+        sid,
+        "assistant",
+        answer,
+        meta={"source": "voice_reason", "model": response.model},
+    )
+    store.touch_session(sid)
+    return {
+        "answer": answer,
+        "model": response.model,
+        "elapsed": round((datetime.now() - started).total_seconds(), 3),
     }
 
 

@@ -2,14 +2,109 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" type="image/png" href="/logo.png" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="light dark" />
     <title>ExpResin · PortalJarvis</title>
+    <style>
+      /* 首屏启动壳：Vue 挂载前先给出品牌与加载反馈，避免白屏闪烁。 */
+      html,
+      body {
+        min-height: 100%;
+        margin: 0;
+        background: #faf9f5;
+      }
+      html[data-theme='dark'] {
+        background: #151312;
+      }
+      @media (prefers-color-scheme: dark) {
+        html:not([data-theme='light']) {
+          background: #151312;
+        }
+      }
+      #app {
+        min-height: 100dvh;
+      }
+      .boot-shell {
+        display: grid;
+        min-height: 100dvh;
+        place-items: center;
+        color: #2c2a26;
+        font: 600 15px/1.2 -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+        letter-spacing: -0.01em;
+      }
+      .boot-card {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 14px;
+      }
+      .boot-logo {
+        width: 46px;
+        height: 46px;
+        border-radius: 12px;
+      }
+      .boot-copy {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 5px;
+      }
+      .boot-copy small {
+        color: #7a776e;
+        font-size: 11px;
+        font-weight: 500;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+      }
+      .boot-track {
+        width: 96px;
+        height: 2px;
+        overflow: hidden;
+        border-radius: 999px;
+        background: rgb(217 119 87 / 16%);
+      }
+      .boot-bar {
+        width: 42%;
+        height: 100%;
+        border-radius: inherit;
+        background: #d97757;
+        animation: boot-progress 1.1s ease-in-out infinite;
+      }
+      html[data-theme='dark'] .boot-shell {
+        color: #f3efe6;
+      }
+      html[data-theme='dark'] .boot-copy small {
+        color: #b0aea5;
+      }
+      @media (prefers-color-scheme: dark) {
+        html:not([data-theme='light']) .boot-shell {
+          color: #f3efe6;
+        }
+        html:not([data-theme='light']) .boot-copy small {
+          color: #b0aea5;
+        }
+      }
+      @keyframes boot-progress {
+        0% {
+          transform: translate3d(-110%, 0, 0);
+        }
+        100% {
+          transform: translate3d(250%, 0, 0);
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .boot-bar {
+          width: 100%;
+          opacity: 0.65;
+          animation: none;
+        }
+      }
+    </style>
     <script>
-      // 提前应用主题，避免首屏闪烁。
-      // 仅当用户显式选择 light/dark 时写 data-theme；'auto' 或无记录时留空，
-      // 交给 tokens.css 的 prefers-color-scheme 规则跟随系统。
+      // 提前应用主题，避免首屏闪烁
+      // 当用户正式选择 light/dark 时写入 data-theme；'auto' 或无记录时留空，
+      // 交给 tokens.css 的 prefers-color-scheme 媒体查询接管
       try {
         var saved = localStorage.getItem('expresin-theme')
         if (saved === 'light' || saved === 'dark') {
@@ -19,7 +114,18 @@
     </script>
   </head>
   <body>
-    <div id="app"></div>
+    <div id="app">
+      <div class="boot-shell" role="status" aria-label="ExpResin 正在加载">
+        <div class="boot-card">
+          <img class="boot-logo" src="/logo-128.png" width="46" height="46" alt="" />
+          <div class="boot-copy">
+            <span>ExpResin</span>
+            <small>Portal Jarvis</small>
+          </div>
+          <div class="boot-track" aria-hidden="true"><span class="boot-bar"></span></div>
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.js"></script>
   </body>
 </html>

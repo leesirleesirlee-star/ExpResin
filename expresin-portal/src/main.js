@@ -4,7 +4,7 @@ import './styles/base.css'
 import App from './App.vue'
 import router, { prefetchViewChunks } from './router/index.js'
 import { clearAuth, initAuth } from './data/auth.js'
-import { t } from './composables/useI18n.js'
+import { loadEnglishMessages, locale, t } from './composables/useI18n.js'
 
 /* 后端判定令牌失效（过期 / 改密后其他会话被踢）→ 清本地会话并回登录页 */
 window.addEventListener('expresin:unauthorized', () => {
@@ -16,7 +16,11 @@ window.addEventListener('expresin:unauthorized', () => {
 
 /* 先校验本地令牌再挂载：路由守卫读到的是已校验的登录态，
    避免刷新后拿着有效 token 却闪跳欢迎页。 */
-initAuth().finally(() => {
+/* 中文用户不下载英文词典；只有已选择英文时才在挂载前准备好词典。 */
+const englishReady =
+  locale.value === 'en' ? loadEnglishMessages().catch(() => {}) : Promise.resolve()
+
+Promise.all([initAuth(), englishReady]).finally(() => {
   const app = createApp(App).use(router)
   app.config.globalProperties.$t = t
   app.mount('#app')

@@ -7,6 +7,7 @@ import { auth, isAdmin, isLoggedIn } from '../data/auth.js'
  *   /welcome       初始欢迎页（未登录入口；bare：无顶栏）
  *   /auth          登录 / 注册 / 修改密码（bare）
  *   /              工作台首页：概览、待办、快捷入口
+ *   /jarvis        Jarvis 语音助手：Siri 球体与全屏实时字幕
  *   /setup         实验前：Jarvis 引导 + 初始实验信息
  *   /recognize     实验后：上传 → 识别 → 逐列确认
  *   /archive       实验档案：规范文档检索与调用
@@ -17,80 +18,115 @@ import { auth, isAdmin, isLoggedIn } from '../data/auth.js'
  * meta 约定：public 免登录；bare 无顶栏全屏；requiresAuth 默认均需登录；
  * requiresAdmin 仅管理员。
  */
+/* 动态 import 只在这里定义一次：路由、悬停预取和空闲预热共用同一个
+   module promise，浏览器不会为同一 chunk 发出重复请求。 */
+const loadWelcome = () => import('../views/WelcomeView.vue')
+const loadAuth = () => import('../views/AuthView.vue')
+const loadHome = () => import('../views/HomeView.vue')
+const loadVoiceLab = () => import('../views/VoiceLabView.vue')
+const loadSetup = () => import('../views/SetupView.vue')
+const loadRecognize = () => import('../views/RecognizeView.vue')
+const loadArchive = () => import('../views/ArchiveView.vue')
+const loadArchiveDetail = () => import('../views/ArchiveDetailView.vue')
+const loadAdmin = () => import('../views/AdminView.vue')
+const loadApiDocs = () => import('../views/ApiDocsView.vue')
+
 const routes = [
   {
     path: '/welcome',
     name: 'welcome',
-    component: () => import('../views/WelcomeView.vue'),
+    component: loadWelcome,
     meta: { public: true, bare: true },
   },
   {
     path: '/auth',
     name: 'auth',
-    component: () => import('../views/AuthView.vue'),
+    component: loadAuth,
     meta: { public: true, bare: true },
   },
   {
     path: '/',
     name: 'home',
-    component: () => import('../views/HomeView.vue'),
+    component: loadHome,
     meta: { requiresAuth: true },
   },
   {
+    path: '/jarvis',
+    name: 'jarvis',
+    component: loadVoiceLab,
+    meta: { requiresAuth: true },
+  },
+  { path: '/workbench', redirect: '/' },
+  { path: '/voice-lab', redirect: '/jarvis' },
+  {
     path: '/setup',
     name: 'setup',
-    component: () => import('../views/SetupView.vue'),
+    component: loadSetup,
     meta: { requiresAuth: true, chatWorkbench: true },
   },
   {
     path: '/recognize',
     name: 'recognize',
-    component: () => import('../views/RecognizeView.vue'),
+    component: loadRecognize,
     meta: { requiresAuth: true, chatWorkbench: true },
   },
   {
     path: '/archive',
     name: 'archive',
-    component: () => import('../views/ArchiveView.vue'),
+    component: loadArchive,
     meta: { requiresAuth: true },
   },
   {
     path: '/archive/:id',
     name: 'archive-detail',
-    component: () => import('../views/ArchiveDetailView.vue'),
+    component: loadArchiveDetail,
     meta: { requiresAuth: true },
   },
   {
     path: '/admin',
     name: 'admin',
-    component: () => import('../views/AdminView.vue'),
+    component: loadAdmin,
     meta: { requiresAuth: true, requiresAdmin: true },
   },
   {
     path: '/api-docs',
     name: 'api-docs',
-    component: () => import('../views/ApiDocsView.vue'),
+    component: loadApiDocs,
     meta: { requiresAuth: true },
   },
   { path: '/:pathMatch(.*)*', redirect: '/' },
 ]
 
+const VIEW_LOADERS = {
+  '/welcome': loadWelcome,
+  '/auth': loadAuth,
+  '/': loadHome,
+  '/jarvis': loadVoiceLab,
+  '/setup': loadSetup,
+  '/recognize': loadRecognize,
+  '/archive': loadArchive,
+  '/archive/:id': loadArchiveDetail,
+  '/admin': loadAdmin,
+  '/api-docs': loadApiDocs,
+}
+
+/** 指针/键盘指向导航时只预取用户真正要去的 chunk。 */
+export function prefetchRoute(path) {
+  const loader = VIEW_LOADERS[path]
+  if (!loader) return
+  loader().catch(() => {
+    /* 预取失败不阻塞导航，真正点击时会重新请求并展示路由错误 */
+  })
+}
+
 /**
- * 空闲时预热各页面的异步 chunk。
- * 路由组件都是动态 import，首次切换到某页要先拉取 chunk；拉取期间旧页定格、
- * 新页缺位，表现为「点击后卡顿、仍显示前一页内容」。首屏挂载后空闲预热，
- * 后续切换即可立即开始过渡，两个方向手感一致。
+ * 空闲时只预热主流程，而不是把所有页面（含登录、管理、API 文档）一次性拉完。
+ * 弱网/省流量模式直接跳过；主流程仍可在首屏可交互后快速切换。
  */
 export function prefetchViewChunks() {
-  import('../views/WelcomeView.vue')
-  import('../views/AuthView.vue')
-  import('../views/HomeView.vue')
-  import('../views/SetupView.vue')
-  import('../views/RecognizeView.vue')
-  import('../views/ArchiveView.vue')
-  import('../views/ArchiveDetailView.vue')
-  import('../views/AdminView.vue')
-  import('../views/ApiDocsView.vue')
+  const connection = typeof navigator !== 'undefined' ? navigator.connection : null
+  if (connection?.saveData || /(^|-)2g$/.test(connection?.effectiveType || '')) return
+  for (const path of ['/', '/setup', '/recognize', '/archive']) prefetchRoute(path)
 }
 
 const router = createRouter({
@@ -104,7 +140,7 @@ const router = createRouter({
    向右走（索引增大）新页从右滑入、旧页向左滑出；向左走反之。
    详情页 / API 文档视为更深层级（始终在「右」侧）。
    bare 页（欢迎/登录）不参与空间序列，统一淡入淡出。 */
-const NAV_ORDER = ['/', '/setup', '/recognize', '/archive']
+const NAV_ORDER = ['/', '/jarvis', '/setup', '/recognize', '/archive']
 
 /* 向导步骤组：/setup 与 /recognize 共用同一条「录入 → 识别 → 归档」步骤条，
    且两页静止位置完全一致（WorkbenchLayout 三列等宽栅格居中）。
@@ -136,7 +172,7 @@ router.beforeEach((to, from) => {
   /* 鉴权守卫（auth_v1）。main.js 在挂载前 await initAuth()，
      此处读取的登录态必是已校验后的结果。 */
   if (to.meta.public) {
-    // 已登录用户回到欢迎页没有意义，直接进工作台
+    // 已登录用户回到欢迎页没有意义，直接进工作台。
     if (to.name === 'welcome' && isLoggedIn.value) return { name: 'home' }
     return true
   }

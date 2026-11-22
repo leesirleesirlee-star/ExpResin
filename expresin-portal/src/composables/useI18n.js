@@ -1,7 +1,12 @@
 import { computed, ref } from 'vue'
-import { en } from '../i18n/en.js'
 
 const STORAGE_KEY = 'expresin-locale'
+
+/* 中文是源语言，默认首屏不需要英文词典。en.js 只有切到英文或英文用户
+   启动时才异步加载，避免让所有中文用户承担约 57KB 的词典解析成本。 */
+let en = Object.create(null)
+let englishLoad = null
+let localeRequest = 0
 
 function readLocale() {
   try {
@@ -25,6 +30,22 @@ function syncDocumentLanguage() {
   if (typeof document !== 'undefined') {
     document.documentElement.lang = locale.value === 'en' ? 'en' : 'zh-CN'
   }
+}
+
+/** 载入英文词典；失败时允许下一次切换重试，不把失败 Promise 永久缓存。 */
+export function loadEnglishMessages() {
+  if (!englishLoad) {
+    englishLoad = import('../i18n/en.js')
+      .then(({ en: dictionary }) => {
+        en = dictionary
+        return dictionary
+      })
+      .catch((error) => {
+        englishLoad = null
+        throw error
+      })
+  }
+  return englishLoad
 }
 
 function commitLocale(target) {
@@ -69,11 +90,24 @@ function runLocaleTransition(target) {
   }, LOCALE_TRANSITION_MS)
 }
 
-export function setLocale(next) {
+export async function setLocale(next) {
   const target = next === 'en' ? 'en' : 'zh'
+  const request = ++localeRequest
+
   if (target === (pendingLocale ?? locale.value)) {
     if (pendingLocale === null) syncDocumentLanguage()
     return
+  }
+
+  /* 英文词典按需下载；加载期间保持当前界面，避免先切语言再补文案造成闪变。 */
+  if (target === 'en') {
+    try {
+      await loadEnglishMessages()
+    } catch {
+      if (request === localeRequest) console.warn('[i18n] English dictionary failed to load')
+      return
+    }
+    if (request !== localeRequest) return
   }
 
   if (!canAnimateLocale()) {

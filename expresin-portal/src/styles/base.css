@@ -422,8 +422,8 @@ h1[data-tip] {
    过渡类全部落在 App.vue 的 .page-stage 包装层上（而非视图根元素），
    视图 scoped 样式无法覆盖这里的定位规则；离开页 absolute 脱离文档流盖在上层，
    不透明底色保证淡出过程即「揭示」新页；配合 :key="route.path" 保证每个路由独立过渡。
-   编排：旧页先出（200ms 加速曲线），新页延迟 160ms 入场（260ms 减速曲线），
-   首尾保留少量重叠 —— 视觉上是「本页先消失、第二页随后出现」，
+   编排：旧页先出（160ms 加速曲线），新页延迟 90ms 入场（220ms 减速曲线），
+   首尾保留更多重叠 —— 视觉上是「本页退场、第二页紧跟出现」，
    非线性缓动、前后衔接、无空白窗段；滑动方向与顶栏指示条一致，形成「动画链接」。 */
 /* 包装层是 .app 网格第二行的行项；内部单格 minmax(0, 1fr) 让页面根元素
    （.page / .workbench / .route-root / .docs）像原来一样被拉伸并内部滚动 */
@@ -435,16 +435,17 @@ h1[data-tip] {
 .page-right-enter-active,
 .page-left-enter-active,
 .page-fade-enter-active {
+  /* 旧页只留 160ms，新页 90ms 后就开始入场：重叠更多、空白更少。 */
   transition:
-    opacity 260ms var(--ease-decelerate) 160ms,
-    transform 260ms var(--ease-decelerate) 160ms;
+    opacity 220ms var(--ease-decelerate) 90ms,
+    transform 220ms var(--ease-decelerate) 90ms;
 }
 .page-right-leave-active,
 .page-left-leave-active,
 .page-fade-leave-active {
   transition:
-    opacity 200ms var(--ease-accelerate),
-    transform 200ms var(--ease-accelerate);
+    opacity 160ms var(--ease-accelerate),
+    transform 160ms var(--ease-accelerate);
   position: absolute;
   top: var(--topbar-h);
   left: 0;
@@ -472,29 +473,29 @@ h1[data-tip] {
 /* 向前：新页从右入，旧页向左出 */
 .page-right-enter-from {
   opacity: 0;
-  transform: translateX(24px);
+  transform: translate3d(24px, 0, 0);
 }
 .page-right-leave-to {
   opacity: 0;
-  transform: translateX(-16px);
+  transform: translate3d(-16px, 0, 0);
 }
 /* 返回：新页从左入，旧页向右出 */
 .page-left-enter-from {
   opacity: 0;
-  transform: translateX(-24px);
+  transform: translate3d(-24px, 0, 0);
 }
 .page-left-leave-to {
   opacity: 0;
-  transform: translateX(16px);
+  transform: translate3d(16px, 0, 0);
 }
 /* 无方向：轻微上浮淡入 */
 .page-fade-enter-from {
   opacity: 0;
-  transform: translateY(8px);
+  transform: translate3d(0, 8px, 0);
 }
 .page-fade-leave-to {
   opacity: 0;
-  transform: translateY(-4px);
+  transform: translate3d(0, -4px, 0);
 }
 .page-workbench-enter-active {
   transition: opacity 120ms var(--ease-decelerate);
@@ -523,10 +524,10 @@ h1[data-tip] {
    任何位移都会被读成「步骤条在动」——零位移纯 opacity 交接，
    步骤条原地固定，仅激活步骤原地推进；编排节奏与其余过渡一致。 */
 .page-none-enter-active {
-  transition: opacity 260ms var(--ease-decelerate) 160ms;
+  transition: opacity 220ms var(--ease-decelerate) 90ms;
 }
 .page-none-leave-active {
-  transition: opacity 200ms var(--ease-accelerate);
+  transition: opacity 160ms var(--ease-accelerate);
   position: absolute;
   top: var(--topbar-h);
   left: 0;

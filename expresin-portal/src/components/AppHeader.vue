@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useTheme } from '../composables/useTheme.js'
 import { useI18n } from '../composables/useI18n.js'
 import { auth, isAdmin, logout } from '../data/auth.js'
+import { prefetchRoute } from '../router/index.js'
 import LocaleSwitch from './LocaleSwitch.vue'
 
 const { theme, toggleTheme } = useTheme()
@@ -193,7 +194,7 @@ onBeforeUnmount(() => {
           :data-tip="navOpen ? null : t('展开功能导航')"
           @click="toggleNav"
         >
-          <img class="logo" src="/logo.png" alt="" />
+          <img class="logo" src="/logo-128.png" alt="" />
           <span class="brand">ExpResin</span>
         </button>
 
@@ -212,7 +213,7 @@ onBeforeUnmount(() => {
               @focusout="onNavFocusOut"
             >
             <div class="side-brand">
-              <img class="side-logo" src="/logo.png" alt="" />
+              <img class="side-logo" src="/logo-128.png" alt="" />
               <span class="side-brand-copy">
                 <strong>ExpResin</strong>
                 <small>Portal Jarvis</small>
@@ -230,6 +231,25 @@ onBeforeUnmount(() => {
             </div>
 
             <div class="side-scroll">
+              <nav class="jarvis-nav" :aria-label="$t('Jarvis 语音助手')">
+                <RouterLink
+                  to="/jarvis"
+                  class="jarvis-entry"
+                  :class="{ 'is-active': isActive('/jarvis') }"
+                  :aria-current="isActive('/jarvis') ? 'page' : undefined"
+                  @mouseenter="prefetchRoute('/jarvis')"
+                  @focus="prefetchRoute('/jarvis')"
+                  @click="closeNav"
+                >
+                  <span class="jarvis-entry__orb" aria-hidden="true"><i></i></span>
+                  <span class="side-copy">
+                    <span class="side-label">{{ $t('Jarvis 语音助手') }}</span>
+                    <span class="side-desc">{{ $t('全屏语音与实时字幕') }}</span>
+                  </span>
+                  <svg class="jarvis-entry__arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M5 12h14m-5-5 5 5-5 5" /></svg>
+                </RouterLink>
+              </nav>
+
               <nav class="side-group" :aria-label="$t('实验流程导航')">
                 <p class="side-section">{{ $t('实验流程') }}</p>
                 <RouterLink
@@ -239,6 +259,8 @@ onBeforeUnmount(() => {
                   class="side-link"
                   :class="{ 'is-active': isActive(l.to) }"
                   :aria-current="isActive(l.to) ? 'page' : undefined"
+                  @mouseenter="prefetchRoute(l.to)"
+                  @focus="prefetchRoute(l.to)"
                   @click="closeNav"
                 >
                   <span class="side-icon" aria-hidden="true">
@@ -262,6 +284,8 @@ onBeforeUnmount(() => {
                   class="side-link side-link--compact"
                   :class="{ 'is-active': isActive(l.to) }"
                   :aria-current="isActive(l.to) ? 'page' : undefined"
+                  @mouseenter="prefetchRoute(l.to)"
+                  @focus="prefetchRoute(l.to)"
                   @click="closeNav"
                 >
                   <span class="side-icon" aria-hidden="true">
@@ -497,6 +521,48 @@ onBeforeUnmount(() => {
   scrollbar-gutter: stable;
   scrollbar-width: thin;
 }
+.jarvis-nav {
+  margin-bottom: var(--space-3);
+  padding-bottom: var(--space-3);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.jarvis-entry {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-height: 62px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--bg-card);
+  color: var(--text-primary);
+  text-decoration: none;
+  box-shadow: var(--shadow-xs);
+  transition: transform 100ms ease-out, border-color var(--duration-fast) ease, background var(--duration-fast) ease;
+}
+.jarvis-entry:hover { border-color: var(--accent-border); background: var(--bg-tertiary); }
+.jarvis-entry:active { transform: scale(.985); }
+.jarvis-entry.is-active { border-color: var(--accent-border); background: var(--accent-soft); }
+.jarvis-entry__orb {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: conic-gradient(from 210deg,#69e5f4,#8e72df,#ef76b7,#f2b779,#69e5f4);
+  box-shadow: 0 0 14px rgba(145,105,190,.18);
+}
+.jarvis-entry__orb i {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: radial-gradient(ellipse at 50% 52%,rgba(255,255,255,.8) 0 4%,rgba(239,118,183,.35) 10%,transparent 25%),#111016;
+}
+.jarvis-entry__arrow { width: 15px; height: 15px; flex: none; color: var(--text-tertiary); }
+.jarvis-entry.is-active .side-label { color: var(--accent-deep); font-weight: 600; }
 .side-group {
   display: grid;
   gap: var(--space-1);

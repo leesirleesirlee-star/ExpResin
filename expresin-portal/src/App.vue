@@ -2,11 +2,16 @@
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 import AppHeader from './components/AppHeader.vue'
+import FloatingVoiceOrb from './components/voice/FloatingVoiceOrb.vue'
 import { useToast } from './composables/useToast.js'
 import { navDirection } from './router/index.js'
 
 const { toasts, dismiss } = useToast()
 const route = useRoute()
+
+/* 语音球只悬浮在实验流程的四个主页面上，/jarvis 有自己的全屏球。 */
+const orbRoutes = ['home', 'setup', 'recognize', 'archive']
+const showFloatingOrb = computed(() => orbRoutes.includes(String(route.name || '')))
 
 /* bare 路由（欢迎页 / 登录页）：无顶栏的全屏页，App.vue 网格也要让出顶栏行 */
 const bare = computed(() => Boolean(route.meta.bare))
@@ -39,6 +44,8 @@ const transitionName = computed(() => {
         </div>
       </Transition>
     </router-view>
+
+    <FloatingVoiceOrb v-if="showFloatingOrb" />
 
     <Teleport to="body">
       <div class="locale-veil" aria-hidden="true"></div>

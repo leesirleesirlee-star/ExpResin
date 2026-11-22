@@ -1,0 +1,13 @@
+# Python 3.12（已验证）
+# StepAudio Realtime 桥
+websockets==15.0.1
+fastapi==0.115.14
+uvicorn[standard]==0.34.3
+httpx==0.28.1
+python-dotenv==1.2.4
+
+# 旧 LiveKit + Grok Voice 链路，仅保留作回滚参考；StepAudio 模式不需要
+livekit-agents[xai]==1.7.1
+livekit-plugins-xai==1.7.1
+livekit-local-inference==0.2.7
+livekit-api==1.2.3

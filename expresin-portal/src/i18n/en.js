@@ -88,6 +88,9 @@ export const en = {
   '切换到中文': 'Switch to Chinese',
   '切换到英文': 'Switch to English',
   'API 文档': 'API Docs',
+  '语音实验室': 'Voice Lab',
+  'Jarvis 语音助手': 'Jarvis Voice Assistant',
+  '全屏语音与实时字幕': 'Fullscreen voice and live captions',
   'Jarvis 对话': 'Jarvis chat',
   'Jarvis 正在输入': 'Jarvis is typing',
   'NAS 汇总': 'NAS Summary',
@@ -984,4 +987,10 @@ export const en = {
   '确认映射正确': 'Confirmed mapping',
   '重设为标准字段': 'Remapped to a standard field',
   '判定为非数据列': 'Marked as a non-data column',
+  '正在准备曲线工作区': 'Preparing the curve workspace…',
+  '曲线工作区加载失败': 'Failed to load the curve workspace',
+  '未能下载曲线模块，请检查网络后重试。':
+    'The curve module could not be downloaded. Check your connection and try again.',
+  '首次进入只加载曲线模块，之后切换会直接复用。':
+    'The curve module loads only on first use and is reused afterwards.',
 }
