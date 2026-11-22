@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { GlassOrbRenderer } from './glass/glassRenderer.js'
 import { GlassVoiceState } from './glass/glassState.js'
 import { useTheme } from '../../composables/useTheme.js'
+import { useI18n } from '../../composables/useI18n.js'
 
 const props = defineProps({
   state: { type: String, default: 'idle' },
@@ -32,6 +33,7 @@ const props = defineProps({
 
 const emit = defineEmits(['start', 'end', 'toggle-mic', 'toggle-preview', 'send-text', 'update:voice', 'update:speed'])
 const { theme } = useTheme()
+const { t } = useI18n()
 const canvasRef = ref(null)
 const panelRef = ref(null)
 const historyRef = ref(null)
@@ -67,7 +69,7 @@ let previousBodyOverflow = ''
 const quickPrompts = ['新建一个标定曲线实验', '记录今天的实验参数', '帮我检查还缺哪些信息']
 const statusCopy = { idle: '待命', listening: '聆听中', thinking: '思考中', speaking: '播报中', muted: '已静音', error: '连接中断' }
 const surfaceColor = computed(() => (theme.value === 'dark' ? '#171613' : '#f7f5f0'))
-const stateLabel = computed(() => statusCopy[props.state] || '待命')
+const stateLabel = computed(() => t(statusCopy[props.state] || '待命'))
 const interrupting = computed(() => props.connected && (props.state === 'speaking' || props.audioActive))
 const elapsedLabel = computed(() => `${String(Math.floor(elapsedSeconds.value / 60)).padStart(2, '0')}:${String(elapsedSeconds.value % 60).padStart(2, '0')}`)
 
@@ -495,21 +497,21 @@ defineExpose({ setLevels, open: openSurface, close: closeSurface })
 
 <template>
   <div class="glass-stage" :class="[{ 'is-open': expanded, 'is-fallback': fallback, 'is-dark': theme === 'dark' }, `is-${state}`]">
-    <canvas ref="canvasRef" class="glass-canvas" aria-label="Siri 语音球，点击展开全屏字幕会话" @click="onCanvasClick"></canvas>
+    <canvas ref="canvasRef" class="glass-canvas" :aria-label="t('Siri 语音球，点击展开全屏字幕会话')" @click="onCanvasClick"></canvas>
 
     <div v-show="!expanded" class="orb-hero">
       <div class="hero-content">
-        <div class="hero-prompts" aria-label="指令示例">
-          <button v-for="prompt in quickPrompts" :key="prompt" type="button" @click="usePrompt(prompt)">{{ prompt }}<span aria-hidden="true">↗</span></button>
+        <div class="hero-prompts" :aria-label="t('指令示例')">
+          <button v-for="prompt in quickPrompts" :key="prompt" type="button" @click="usePrompt(prompt)">{{ t(prompt) }}<span aria-hidden="true">↗</span></button>
         </div>
         <div class="hero-actions">
-          <button class="hero-icon hero-icon--primary" type="button" aria-label="开始语音" :disabled="starting" @click="startVoice">
+          <button class="hero-icon hero-icon--primary" type="button" :aria-label="t('开始语音')" :disabled="starting" @click="startVoice">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v9m0 0a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v3a3 3 0 0 0 3 3Z" /><path d="M5 10a7 7 0 0 0 14 0M12 17v4M9 21h6" /></svg>
           </button>
-          <button ref="heroSoundButtonRef" class="hero-icon" :class="{ 'is-active': settingsOpen }" type="button" :aria-expanded="settingsOpen" aria-label="播报音色与速度" @click="toggleSettings">
+          <button ref="heroSoundButtonRef" class="hero-icon" :class="{ 'is-active': settingsOpen }" type="button" :aria-expanded="settingsOpen" :aria-label="t('播报音色与速度')" @click="toggleSettings">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h10m4 0h2M4 17h2m4 0h10M14 4v6M6 14v6" /></svg>
           </button>
-          <button class="hero-icon" type="button" aria-label="结束语音" @click="exitVoice">
+          <button class="hero-icon" type="button" :aria-label="t('结束语音')" @click="exitVoice">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
           </button>
                 </div>
@@ -527,7 +529,7 @@ defineExpose({ setLevels, open: openSurface, close: closeSurface })
       :inert="!expanded"
       role="dialog"
       aria-modal="true"
-      aria-label="Jarvis 全屏字幕会话"
+      :aria-label="t('Jarvis 全屏字幕会话')"
       @click.stop
       @pointerdown.stop
     >
@@ -535,14 +537,14 @@ defineExpose({ setLevels, open: openSurface, close: closeSurface })
         <header class="session-head">
           <span class="session-live"><i aria-hidden="true"></i>JARVIS</span>
           <div class="session-identity">
-            <h2>语音字幕</h2>
+            <h2>{{ t('语音字幕') }}</h2>
             <p class="session-state" :class="'is-' + state">
               <i aria-hidden="true"></i>
               <span>{{ stateLabel }}</span>
               <span v-if="connected" class="session-elapsed">· {{ elapsedLabel }}</span>
             </p>
           </div>
-          <button class="session-close" type="button" aria-label="收起全屏字幕" @click="closeSurface">
+          <button class="session-close" type="button" :aria-label="t('收起全屏字幕')" @click="closeSurface">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
           </button>
         </header>
@@ -551,53 +553,53 @@ defineExpose({ setLevels, open: openSurface, close: closeSurface })
 
         <main class="caption-stage" aria-live="polite">
           <template v-if="activeCaption.text">
-            <span class="caption-role" :class="{ 'is-pending': activeCaption.pending }">{{ activeCaption.role }}</span>
+            <span class="caption-role" :class="{ 'is-pending': activeCaption.pending }">{{ t(activeCaption.role) }}</span>
             <p class="primary-caption" :class="{ 'is-pending': activeCaption.pending }">{{ activeCaption.text }}</p>
-            <div v-if="secondaryCaption" class="secondary-caption"><span>{{ secondaryCaption.role }}</span><p>{{ secondaryCaption.text }}</p></div>
+            <div v-if="secondaryCaption" class="secondary-caption"><span>{{ t(secondaryCaption.role) }}</span><p>{{ secondaryCaption.text }}</p></div>
           </template>
         </main>
 
         <div class="composer-slot" :class="{ 'has-history': historyOpen }">
           <form v-if="keyboardOpen" ref="composerRef" class="session-composer" @submit.prevent="submitText">
-            <label class="sr-only" for="jarvis-text-input">给 Jarvis 输入文字</label>
-            <input id="jarvis-text-input" v-model="draftText" type="text" placeholder="补充实验信息，按 Enter 发送…" :disabled="textSending" />
-            <button type="submit" :disabled="!draftText.trim() || textSending" aria-label="发送文字"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m4 4 17 8-17 8 3-8-3-8Zm3 8h14" /></svg></button>
+            <label class="sr-only" for="jarvis-text-input">{{ t('给 Jarvis 输入文字') }}</label>
+            <input id="jarvis-text-input" v-model="draftText" type="text" :placeholder="t('补充实验信息，按 Enter 发送…')" :disabled="textSending" />
+            <button type="submit" :disabled="!draftText.trim() || textSending" :aria-label="t('发送文字')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m4 4 17 8-17 8 3-8-3-8Zm3 8h14" /></svg></button>
           </form>
         </div>
 
         <footer class="session-dock">
           <div class="dock-buttons">
             <button v-if="!connected" class="dock-button dock-button--primary" type="button" :disabled="starting" @click="startConversation">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 3v9m0 0a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v3a3 3 0 0 0 3 3Z" /><path d="M5 10a7 7 0 0 0 14 0M12 17v4M9 21h6" /></svg><span>{{ starting ? '连接中' : '开始' }}</span>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 3v9m0 0a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v3a3 3 0 0 0 3 3Z" /><path d="M5 10a7 7 0 0 0 14 0M12 17v4M9 21h6" /></svg><span>{{ starting ? t('连接中') : t('开始') }}</span>
             </button>
             <button v-else class="dock-button dock-button--primary" :class="{ 'is-muted': !micEnabled && !interrupting }" type="button" @click="emit('toggle-mic')">
               <svg v-if="micEnabled || interrupting" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 3v9m0 0a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v3a3 3 0 0 0 3 3Z" /><path d="M5 10a7 7 0 0 0 14 0M12 17v4M9 21h6" /></svg>
               <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 4l16 16M9 5a3 3 0 0 1 6 0v5M5 10a7 7 0 0 0 11 5.7M12 17v4M9 21h6" /></svg>
-              <span>{{ interrupting ? '打断' : micEnabled ? '静音' : '恢复' }}</span>
+              <span>{{ interrupting ? t('打断') : micEnabled ? t('静音') : t('恢复') }}</span>
             </button>
-            <button ref="keyboardButtonRef" class="dock-button" :class="{ 'is-active': keyboardOpen }" type="button" :aria-pressed="keyboardOpen" @click="toggleKeyboard"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M3 6h18v12H3zM7 10h.01M11 10h.01M15 10h.01M7 14h10" /></svg><span>键盘</span></button>
-            <button ref="historyButtonRef" class="dock-button" :class="{ 'is-active': historyOpen }" type="button" :aria-pressed="historyOpen" @click="toggleHistory"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M5 5h14v14H5zM8 9h8M8 13h6" /></svg><span>记录</span></button>
-            <button ref="settingsButtonRef" class="dock-button" :class="{ 'is-active': settingsOpen }" type="button" :aria-pressed="settingsOpen" @click="toggleSettings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 7h10m4 0h2M4 17h2m4 0h10M14 4v6M6 14v6" /></svg><span>声音</span></button>
-            <button class="dock-button dock-button--end" type="button" :disabled="!connected" @click="endConversation"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg><span>结束</span></button>
+            <button ref="keyboardButtonRef" class="dock-button" :class="{ 'is-active': keyboardOpen }" type="button" :aria-pressed="keyboardOpen" @click="toggleKeyboard"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M3 6h18v12H3zM7 10h.01M11 10h.01M15 10h.01M7 14h10" /></svg><span>{{ t('键盘') }}</span></button>
+            <button ref="historyButtonRef" class="dock-button" :class="{ 'is-active': historyOpen }" type="button" :aria-pressed="historyOpen" @click="toggleHistory"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M5 5h14v14H5zM8 9h8M8 13h6" /></svg><span>{{ t('记录') }}</span></button>
+            <button ref="settingsButtonRef" class="dock-button" :class="{ 'is-active': settingsOpen }" type="button" :aria-pressed="settingsOpen" @click="toggleSettings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 7h10m4 0h2M4 17h2m4 0h10M14 4v6M6 14v6" /></svg><span>{{ t('声音') }}</span></button>
+            <button class="dock-button dock-button--end" type="button" :disabled="!connected" @click="endConversation"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg><span>{{ t('结束') }}</span></button>
           </div>
         </footer>
       </div>
 
-      <aside v-if="historyOpen" ref="historyPanelRef" class="history-panel" aria-label="完整转写记录">
-        <header><div><span>TRANSCRIPT</span><h3>对话记录</h3></div><button type="button" aria-label="关闭对话记录" @click="closeHistory">×</button></header>
+      <aside v-if="historyOpen" ref="historyPanelRef" class="history-panel" :aria-label="t('完整转写记录')">
+        <header><div><span>TRANSCRIPT</span><h3>{{ t('对话记录') }}</h3></div><button type="button" :aria-label="t('关闭对话记录')" @click="closeHistory">×</button></header>
         <div ref="historyRef" class="history-scroll">
-          <p v-if="!messages.length" class="history-empty">还没有对话内容。</p>
-          <article v-for="message in messages" :key="message.id" :class="`history-message--${message.role}`"><span>{{ message.role === 'user' ? '你' : 'Jarvis' }} · {{ message.time }}</span><p>{{ message.text }}</p></article>
-          <article v-if="interimUser" class="history-message--user is-pending"><span>你 · 正在转写</span><p>{{ interimUser }}</p></article>
-          <article v-if="interimAssistant" class="history-message--assistant is-pending"><span>Jarvis · 正在回答</span><p>{{ interimAssistant }}</p></article>
+          <p v-if="!messages.length" class="history-empty">{{ t('还没有对话内容。') }}</p>
+          <article v-for="message in messages" :key="message.id" :class="`history-message--${message.role}`"><span>{{ message.role === 'user' ? t('你') : 'Jarvis' }} · {{ message.time }}</span><p>{{ message.text }}</p></article>
+          <article v-if="interimUser" class="history-message--user is-pending"><span>{{ t('你') }} · {{ t('正在转写') }}</span><p>{{ interimUser }}</p></article>
+          <article v-if="interimAssistant" class="history-message--assistant is-pending"><span>Jarvis · {{ t('正在回答') }}</span><p>{{ interimAssistant }}</p></article>
         </div>
       </aside>
 
     </section>
     <aside v-if="settingsOpen" ref="settingsPanelRef" class="settings-panel">
-        <label>播报音色<select :value="voice" :disabled="starting || voiceRestarting" @change="emit('update:voice', $event.target.value)"><option v-for="item in voices" :key="item.id" :value="item.id">{{ item.label }}</option></select></label>
-        <label>播报速度 <b>{{ speedLabel }}</b><input type="range" min="0.9" max="1.5" step="0.05" :value="speed" :disabled="starting" @input="emit('update:speed', $event.target.value)" /></label>
-        <p>切换音色会重新连接，当前转写保留。</p>
+        <label>{{ t('播报音色') }}<select :value="voice" :disabled="starting || voiceRestarting" @change="emit('update:voice', $event.target.value)"><option v-for="item in voices" :key="item.id" :value="item.id">{{ t(item.label) }}</option></select></label>
+        <label>{{ t('播报速度') }} <b>{{ speedLabel }}</b><input type="range" min="0.9" max="1.5" step="0.05" :value="speed" :disabled="starting" @input="emit('update:speed', $event.target.value)" /></label>
+        <p>{{ t('切换音色会重新连接，当前转写保留。') }}</p>
     </aside>
 
   </div>

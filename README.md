@@ -115,7 +115,7 @@ directories are needed to build or start the stack.
   supports hover, touch and keyboard dismissal. On the two Chat workbench pages,
   the central Chat scales in for 400 ms while the two floating side panels enter
   from their respective sides for 800 ms, all starting together with spring easing.
-  The wizard pages share a numbered `录入 → 识别 → 归档` step indicator (numbered
+  The wizard pages share a numbered `Setup → Recognize → Archive` step indicator (numbered
   circles, completed steps swap to a check mark, current step marked
   `aria-current="step"`) whose resting position is pixel-identical across pages —
   route-level transitions add no horizontal translation, so the bar never slides.
@@ -157,8 +157,8 @@ npm run dev
 Open http://localhost:5173/ — you land on the welcome page; register an
 account or sign in as `admin`, then pick any archived experiment for
 **Export Template Excel** and **Export CSV**. On the home workbench, open
-**成长总结** and choose **生成成长报告** to analyze your own archived experiments;
-an optional focus can steer the improvement goals. Open **穿透曲线**, pick a
+**Growth Summary** and choose **Generate growth report** to analyze your own archived experiments;
+an optional focus can steer the improvement goals. Open **Breakthrough Curves**, pick a
 column experiment with sample rows, confirm the influent concentration C₀, choose
 BV or effluent volume and the 5%/10% breakthrough threshold, then export SVG, PNG
 or CSV. The chart reports breakthrough and saturation points per analyte group.

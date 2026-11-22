@@ -6,9 +6,11 @@ import { StepFunRealtimeClient } from '../../data/stepfunRealtime.js'
 import { api } from '../../data/api.js'
 import { auth } from '../../data/auth.js'
 import { useTheme } from '../../composables/useTheme.js'
+import { useI18n } from '../../composables/useI18n.js'
 
 const emit = defineEmits(['submit'])
 const { theme } = useTheme()
+const { t } = useI18n()
 const surfaceColor = computed(() => (theme.value === 'dark' ? '#171613' : '#f7f5f0'))
 
 const VOICE_API = (import.meta.env.VITE_VOICE_API_BASE || 'http://127.0.0.1:8010').replace(/\/$/, '')
@@ -598,7 +600,7 @@ onBeforeUnmount(() => {
       ref="orbButtonRef"
       class="orb-hit"
       type="button"
-      aria-label="打开 Jarvis 输入，长按可关闭，可拖动"
+      :aria-label="t('打开 Jarvis 输入，长按可关闭，可拖动')"
       :style="{ left: pos.x + 'px', top: pos.y + 'px' }"
       @pointerdown="onOrbPointerDown"
       @pointerenter="onOrbEnter"
@@ -615,8 +617,8 @@ onBeforeUnmount(() => {
       :class="{ 'is-active': micOn, 'is-busy': micBusy }"
       type="button"
       :disabled="micBusy"
-      aria-label="打开或关闭麦克风"
-      title="麦克风开关"
+      :aria-label="t('打开或关闭麦克风')"
+      :title="t('麦克风开关')"
       :style="{ left: actionsBox.micLeft + 'px', top: actionsBox.top + 'px' }"
       @pointerenter="onActionsEnter"
       @pointerleave="onActionsLeave"
@@ -631,8 +633,8 @@ onBeforeUnmount(() => {
       v-show="showActions"
       class="orb-action orb-action-exit"
       type="button"
-      aria-label="退出语音"
-      title="退出语音"
+      :aria-label="t('退出语音')"
+      :title="t('退出语音')"
       :style="{ left: actionsBox.exitLeft + 'px', top: actionsBox.top + 'px' }"
       @pointerenter="onActionsEnter"
       @pointerleave="onActionsLeave"
@@ -648,7 +650,7 @@ onBeforeUnmount(() => {
       v-show="showClose && !open"
       class="orb-close"
       type="button"
-      aria-label="关闭语音球"
+      :aria-label="t('关闭语音球')"
       :style="{ left: closeBox.left + 'px', top: closeBox.top + 'px' }"
       @click="hideOrb"
     >
@@ -669,7 +671,7 @@ onBeforeUnmount(() => {
         :class="{ 'is-on': micOn, [`is-${voiceState}`]: micOn }"
         type="button"
         :aria-pressed="micOn"
-        :aria-label="micOn ? '停止语音输入' : '开始语音输入'"
+        :aria-label="micOn ? t('停止语音输入') : t('开始语音输入')"
         @click="toggleMic"
       >
         <svg v-if="micOn" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -685,7 +687,7 @@ onBeforeUnmount(() => {
         v-model="draft"
         class="orb-input"
         type="text"
-        :placeholder="micOn ? '正在聆听…说完按 Enter 发送' : '问 Jarvis，或输入指令…'"
+        :placeholder="micOn ? t('正在聆听…说完按 Enter 发送') : t('问 Jarvis，或输入指令…')"
         autocomplete="off"
         spellcheck="false"
       />

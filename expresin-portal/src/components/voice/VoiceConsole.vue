@@ -1,6 +1,9 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import VoiceOrb from './VoiceOrb.vue'
+import { useI18n } from '../../composables/useI18n.js'
+
+const { t } = useI18n()
 
 const props = defineProps({
   state: { type: String, default: 'idle' },
@@ -59,7 +62,14 @@ const stateMeta = {
   error: { label: '连接中断', title: '语音连接需要恢复', description: '可以重试语音连接，也可以先用键盘继续当前实验。' },
 }
 
-const meta = computed(() => stateMeta[props.state] || stateMeta.idle)
+const meta = computed(() => {
+  const item = stateMeta[props.state] || stateMeta.idle
+  return {
+    label: t(item.label),
+    title: t(item.title),
+    description: t(item.description),
+  }
+})
 const interrupting = computed(() => props.connected && (props.state === 'speaking' || props.audioActive))
 const elapsedLabel = computed(() => {
   const minutes = Math.floor(elapsedSeconds.value / 60)
@@ -158,15 +168,15 @@ onBeforeUnmount(() => {
   <section
     class="voice-console"
     :class="[`is-${state}`, { 'is-expanded': expanded, 'is-caption-only': !captionsEnabled }]"
-    :aria-label="`Jarvis 语音助手，${meta.label}`"
+    :aria-label="t('Jarvis 语音助手，{state}', { state: meta.label })"
   >
     <div v-if="!expanded" class="hero-view">
       <div class="hero-kicker">
         <span class="live-dot" :class="{ 'is-online': connected }"></span>
-        JARVIS · 实验语音助手
+        JARVIS · {{ t('实验语音助手') }}
       </div>
 
-      <button class="hero-orb" type="button" :aria-label="`展开语音控制台，当前${meta.label}`" @click="openSurface">
+      <button class="hero-orb" type="button" :aria-label="t('展开语音控制台，当前{state}', { state: meta.label })" @click="openSurface">
         <span class="orb-ripple orb-ripple--one" aria-hidden="true"></span>
         <span class="orb-ripple orb-ripple--two" aria-hidden="true"></span>
         <VoiceOrb ref="orbRef" :state="state" :reduced-motion="reducedMotion" />
@@ -181,9 +191,9 @@ onBeforeUnmount(() => {
         <p>{{ errorText || meta.description }}</p>
       </div>
 
-      <div class="prompt-chips" aria-label="语音指令示例">
+      <div class="prompt-chips" :aria-label="t('语音指令示例')">
         <button v-for="prompt in prompts" :key="prompt" type="button" @click="usePrompt(prompt)">
-          {{ prompt }}
+          {{ t(prompt) }}
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M5 12h14m-5-5 5 5-5 5" /></svg>
         </button>
       </div>
@@ -191,13 +201,13 @@ onBeforeUnmount(() => {
       <div class="hero-actions">
         <button class="start-button" type="button" :disabled="starting" @click="startConversation">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 3v9m0 0a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v3a3 3 0 0 0 3 3Z" /><path d="M5 10a7 7 0 0 0 14 0M12 17v4M9 21h6" /></svg>
-          {{ starting ? '正在连接…' : connected ? '回到语音会话' : '开始语音' }}
+          {{ starting ? t('正在连接…') : connected ? t('回到语音会话') : t('开始语音') }}
         </button>
         <button class="preview-button" type="button" :disabled="connected" @click="emit('toggle-preview')">
-          {{ previewing ? '停止状态预览' : '预览六种状态' }}
+          {{ previewing ? t('停止状态预览') : t('预览六种状态') }}
         </button>
       </div>
-      <span class="hero-footnote">语音与文字可随时混用 · 最终归档始终由你确认</span>
+      <span class="hero-footnote">{{ t('语音与文字可随时混用 · 最终归档始终由你确认') }}</span>
     </div>
 
     <div v-else class="console-view">
@@ -207,38 +217,38 @@ onBeforeUnmount(() => {
             <i></i>{{ connected ? 'LIVE' : previewing ? 'PREVIEW' : 'VOICE' }}
           </span>
           <div>
-            <h2>实验助手</h2>
+            <h2>{{ t('实验助手') }}</h2>
             <p>{{ meta.label }}<span v-if="connected"> · {{ elapsedLabel }}</span></p>
           </div>
         </div>
         <div class="head-actions">
-          <label class="voice-select" title="选择播报音色">
-            <span class="sr-only">播报音色</span>
+          <label class="voice-select" :title="t('选择播报音色')">
+            <span class="sr-only">{{ t('播报音色') }}</span>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 10v4h4l5 4V6L8 10H4Zm12-1a5 5 0 0 1 0 6m2-9a9 9 0 0 1 0 12" /></svg>
             <select :value="voice" :disabled="starting || voiceRestarting" @change="emit('update:voice', $event.target.value)">
               <option v-for="item in voices" :key="item.id" :value="item.id">{{ item.label }}</option>
             </select>
           </label>
-          <button class="head-button" type="button" :aria-expanded="settingsOpen" aria-label="声音设置" @click="settingsOpen = !settingsOpen">
+          <button class="head-button" type="button" :aria-expanded="settingsOpen" :aria-label="t('声音设置')" @click="settingsOpen = !settingsOpen">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 7h10m4 0h2M4 17h2m4 0h10M14 4v6M6 14v6" /></svg>
           </button>
-          <button class="head-button" type="button" aria-label="收起语音控制台" @click="closeSurface">
+          <button class="head-button" type="button" :aria-label="t('收起语音控制台')" @click="closeSurface">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m7 10 5 5 5-5" /></svg>
           </button>
         </div>
       </header>
 
       <div v-if="settingsOpen" class="settings-row">
-        <label for="voice-speed">播报速度 <b>{{ speedLabel }}</b></label>
+        <label for="voice-speed">{{ t('播报速度') }} <b>{{ speedLabel }}</b></label>
         <input id="voice-speed" type="range" min="0.9" max="1.5" step="0.05" :value="speed" :disabled="starting" @input="emit('update:speed', $event.target.value)" />
-        <span>切换音色会重新连接，当前转写保留在本页。</span>
+        <span>{{ t('切换音色会重新连接，当前转写保留在本页。') }}</span>
       </div>
 
       <div v-if="errorText" class="error-card" role="alert">
         <span class="error-icon">!</span>
-        <div><b>语音连接已中断</b><p>{{ errorText }}</p></div>
-        <button type="button" :disabled="starting" @click="startConversation">重试</button>
-        <button type="button" @click="toggleKeyboard">转文字</button>
+        <div><b>{{ t('语音连接已中断') }}</b><p>{{ errorText }}</p></div>
+        <button type="button" :disabled="starting" @click="startConversation">{{ t('重试') }}</button>
+        <button type="button" @click="toggleKeyboard">{{ t('转文字') }}</button>
       </div>
 
       <div v-if="captionsEnabled" ref="transcriptRef" class="transcript-stream" aria-live="polite">
@@ -250,39 +260,39 @@ onBeforeUnmount(() => {
 
         <template v-for="message in messages" :key="message.id">
           <article class="message" :class="`message--${message.role}`">
-            <span class="message-role">{{ message.role === 'user' ? '你' : 'Jarvis' }}</span>
+            <span class="message-role">{{ message.role === 'user' ? t('你') : 'Jarvis' }}</span>
             <div class="message-bubble"><p>{{ message.text }}</p><time>{{ message.time }}</time></div>
           </article>
         </template>
 
         <article v-if="interimUser" class="message message--user message--interim">
-          <span class="message-role">你</span>
-          <div class="message-bubble"><p>{{ interimUser }}</p><span>正在转写…</span></div>
+          <span class="message-role">{{ t('你') }}</span>
+          <div class="message-bubble"><p>{{ interimUser }}</p><span>{{ t('正在转写…') }}</span></div>
         </article>
         <article v-if="interimAssistant" class="message message--assistant message--interim">
           <span class="message-role">Jarvis</span>
-          <div class="message-bubble"><p>{{ interimAssistant }}</p><span>正在回答…</span></div>
+          <div class="message-bubble"><p>{{ interimAssistant }}</p><span>{{ t('正在回答…') }}</span></div>
         </article>
 
         <section v-if="fields.length" class="extraction-card">
           <div class="extraction-head">
-            <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 2 3h10a2 2 0 0 0 2-3l-5-9V3M8 15h8" /></svg>已识别 {{ fields.length }} 个实验字段</span>
-            <b>草稿已同步</b>
+            <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 2 3h10a2 2 0 0 0 2-3l-5-9V3M8 15h8" /></svg>{{ t('已识别 {count} 个实验字段', { count: fields.length }) }}</span>
+            <b>{{ t('草稿已同步') }}</b>
           </div>
           <div class="extraction-fields">
             <div v-for="item in fields.slice(0, 3)" :key="item.field_path">
               <span>{{ item.label || item.field_path }}</span>
               <strong>{{ item.value }}<small v-if="item.unit"> {{ item.unit }}</small></strong>
-              <i aria-label="已同步">✓</i>
+              <i :aria-label="t('已同步')">✓</i>
             </div>
           </div>
-          <p>请在右侧逐项核对；只有完成人工确认后才会创建正式实验档案。</p>
+          <p>{{ t('请在右侧逐项核对；只有完成人工确认后才会创建正式实验档案。') }}</p>
         </section>
 
         <section v-if="activeDelegations.length" class="delegation-card">
           <div v-for="job in activeDelegations" :key="job.job_id || job.call_id" class="delegation-row">
             <span class="delegation-pulse" :class="`is-${job.status}`"></span>
-            <div><b>{{ job.label }}</b><small>{{ job.status === 'running' ? '后台处理中，语音对话不会中断' : job.summary || job.status }}</small></div>
+            <div><b>{{ job.label }}</b><small>{{ job.status === 'running' ? t('后台处理中，语音对话不会中断') : job.summary || job.status }}</small></div>
             <time v-if="job.elapsed_ms">{{ (job.elapsed_ms / 1000).toFixed(1) }}s</time>
           </div>
         </section>
@@ -291,13 +301,13 @@ onBeforeUnmount(() => {
       <div v-else class="caption-focus" aria-live="polite">
         <span>{{ meta.label }}</span>
         <p>{{ latestCaption }}</p>
-        <small>纯字幕模式 · 点击字幕按钮可恢复完整转写</small>
+        <small>{{ t('纯字幕模式 · 点击字幕按钮可恢复完整转写') }}</small>
       </div>
 
       <form v-if="keyboardOpen" class="keyboard-composer" @submit.prevent="submitText">
-        <label class="sr-only" for="voice-text-input">给 Jarvis 输入文字</label>
-        <input id="voice-text-input" v-model="draftText" type="text" placeholder="补充实验信息，按 Enter 发送…" :disabled="textSending" />
-        <button type="submit" :disabled="!draftText.trim() || textSending" aria-label="发送文字">
+        <label class="sr-only" for="voice-text-input">{{ t('给 Jarvis 输入文字') }}</label>
+        <input id="voice-text-input" v-model="draftText" type="text" :placeholder="t('补充实验信息，按 Enter 发送…')" :disabled="textSending" />
+        <button type="submit" :disabled="!draftText.trim() || textSending" :aria-label="t('发送文字')">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m4 4 17 8-17 8 3-8-3-8Zm3 8h14" /></svg>
         </button>
       </form>
@@ -309,27 +319,27 @@ onBeforeUnmount(() => {
             :class="{ 'is-muted': connected && !micEnabled && !interrupting }"
             type="button"
             :disabled="starting"
-            :aria-label="!connected ? '开始语音会话' : interrupting ? '打断回答并开始说话' : micEnabled ? '静音麦克风' : '恢复麦克风'"
+            :aria-label="!connected ? t('开始语音会话') : interrupting ? t('打断回答并开始说话') : micEnabled ? t('静音麦克风') : t('恢复麦克风')"
             @click="connected ? emit('toggle-mic') : startConversation()"
           >
             <svg v-if="!connected || micEnabled || interrupting" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 3v9m0 0a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v3a3 3 0 0 0 3 3Z" /><path d="M5 10a7 7 0 0 0 14 0M12 17v4M9 21h6" /></svg>
             <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 4l16 16M9 5a3 3 0 0 1 6 0v5M5 10a7 7 0 0 0 11 5.7M12 17v4M9 21h6" /></svg>
-            <span>{{ starting ? '连接中' : !connected ? '开始' : interrupting ? '打断' : micEnabled ? '静音' : '恢复' }}</span>
+            <span>{{ starting ? t('连接中') : !connected ? t('开始') : interrupting ? t('打断') : micEnabled ? t('静音') : t('恢复') }}</span>
           </button>
           <button class="dock-button" :class="{ 'is-active': !captionsEnabled }" type="button" :aria-pressed="!captionsEnabled" @click="toggleCaptions">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 5h16v14H4zM7 14h4m2 0h4M7 10h10" /></svg>
-            <span>字幕</span>
+            <span>{{ t('字幕') }}</span>
           </button>
           <button class="dock-button" :class="{ 'is-active': keyboardOpen }" type="button" :aria-pressed="keyboardOpen" @click="toggleKeyboard">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M3 6h18v12H3zM7 10h.01M11 10h.01M15 10h.01M7 14h10" /></svg>
-            <span>键盘</span>
+            <span>{{ t('键盘') }}</span>
           </button>
           <button class="dock-button dock-button--end" type="button" :disabled="!connected" @click="endConversation">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
-            <span>结束</span>
+            <span>{{ t('结束') }}</span>
           </button>
         </div>
-        <p>{{ interrupting ? '点击打断即可接着说' : connected ? '语音与键盘共享同一上下文' : '也可以点击示例，先用文字建立草稿' }}</p>
+        <p>{{ interrupting ? t('点击打断即可接着说') : connected ? t('语音与键盘共享同一上下文') : t('也可以点击示例，先用文字建立草稿') }}</p>
       </footer>
     </div>
   </section>

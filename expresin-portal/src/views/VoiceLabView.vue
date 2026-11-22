@@ -5,6 +5,9 @@ import GlassOrbStage from '../components/voice/GlassOrbStage.vue'
 import { StepFunRealtimeClient } from '../data/stepfunRealtime.js'
 import { api } from '../data/api.js'
 import { auth } from '../data/auth.js'
+import { useI18n } from '../composables/useI18n.js'
+
+const { locale, t } = useI18n()
 
 const VOICE_API = (import.meta.env.VITE_VOICE_API_BASE || 'http://127.0.0.1:8010').replace(/\/$/, '')
 const MAX_MESSAGES = 36
@@ -75,24 +78,24 @@ let disposed = false
 const finalFingerprints = new Set()
 
 const providerLabel = computed(() =>
-  voiceConfig.value?.provider === 'doubao' ? '豆包 Seeduplex' : 'StepAudio',
+  t(voiceConfig.value?.provider === 'doubao' ? '豆包 Seeduplex' : 'StepAudio'),
 )
 const engineLabel = computed(() =>
   voiceConfig.value?.provider === 'doubao' ? 'SEEDUPLEX × EXPRESIN' : 'STEPAUDIO × DEEPSEEK',
 )
 const statusLabel = computed(() => {
-  if (voiceRestarting.value) return '正在切换音色'
-  if (starting.value) return `正在接入 ${providerLabel.value}`
-  if (createdExperiment.value) return '实验已归档'
+  if (voiceRestarting.value) return t('正在切换音色')
+  if (starting.value) return t('正在接入 {provider}', { provider: providerLabel.value })
+  if (createdExperiment.value) return t('实验已归档')
   if (!connected.value) {
     return voiceConfig.value?.configured
-      ? `${providerLabel.value} 已就绪`
-      : `等待配置 ${providerLabel.value}`
+      ? t('{provider} 已就绪', { provider: providerLabel.value })
+      : t('等待配置 {provider}', { provider: providerLabel.value })
   }
-  if (agentState.value === 'speaking') return 'Jarvis 正在回答'
-  if (agentState.value === 'thinking') return 'Jarvis 正在组织信息'
-  if (agentState.value === 'listening') return '正在聆听'
-  return '在线待命'
+  if (agentState.value === 'speaking') return t('Jarvis 正在回答')
+  if (agentState.value === 'thinking') return t('Jarvis 正在组织信息')
+  if (agentState.value === 'listening') return t('正在聆听')
+  return t('在线待命')
 })
 
 const orbState = computed(() => {
@@ -172,15 +175,20 @@ function changeSpeed(value) {
 }
 
 function nowLabel() {
-  return new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+  const timeLocale = locale.value === 'en' ? 'en-US' : 'zh-CN'
+  return new Date().toLocaleTimeString(timeLocale, { hour: '2-digit', minute: '2-digit' })
 }
 
 function cleanError(error, fallback) {
   const message = error?.message || fallback
-  if (/permission|NotAllowed/i.test(message)) return '麦克风权限被拒绝，请在浏览器地址栏允许麦克风后重试。'
-  if (/secure|https|localhost/i.test(message)) return '麦克风采集需要 HTTPS 或 localhost 环境。'
-  if (/NotFound|DevicesNotFound/i.test(message)) return '没有检测到可用麦克风，请检查系统音频设备。'
-  return message
+  if (/permission|NotAllowed/i.test(message)) {
+    return t('麦克风权限被拒绝，请在浏览器地址栏允许麦克风后重试。')
+  }
+  if (/secure|https|localhost/i.test(message)) return t('麦克风采集需要 HTTPS 或 localhost 环境。')
+  if (/NotFound|DevicesNotFound/i.test(message)) {
+    return t('没有检测到可用麦克风，请检查系统音频设备。')
+  }
+  return t(message)
 }
 
 async function loadVoiceConfig() {
@@ -190,7 +198,9 @@ async function loadVoiceConfig() {
   const timer = setTimeout(() => controller.abort(), 4000)
   try {
     const response = await fetch(`${VOICE_API}/api/voice/status`, { signal: controller.signal })
-    if (!response.ok) throw new Error(`语音桥返回 HTTP ${response.status}`)
+    if (!response.ok) {
+      throw new Error(t('语音桥返回 HTTP {status}', { status: response.status }))
+    }
     voiceConfig.value = await response.json()
     const remoteVoices = Array.isArray(voiceConfig.value?.voices)
       ? voiceConfig.value.voices
@@ -203,8 +213,8 @@ async function loadVoiceConfig() {
   } catch (error) {
     configError.value =
       error.name === 'AbortError'
-        ? '语音桥连接超时'
-        : '语音桥未启动。请先运行 stepfun_server（端口 8010）。'
+        ? t('语音桥连接超时')
+        : t('语音桥未启动。请先运行 stepfun_server（端口 8010）。')
     voiceConfig.value = { configured: false, missing_env: [], offline: true }
   } finally {
     clearTimeout(timer)
@@ -261,17 +271,26 @@ async function requestVoiceSession(sid) {
       const detail = body.detail
       const text =
         typeof detail === 'string'
-          ? detail
-          : detail?.message || `创建语音会话失败（HTTP ${response.status}）`
+          ? t(detail)
+          : detail?.message
+            ? t(detail.message)
+            : t('创建语音会话失败（HTTP {status}）', { status: response.status })
       const env = detail?.missing_env || body.missing_env
       if (Array.isArray(env) && env.length) {
-        throw new Error(`${text}；缺少 ${env.join('、')}`)
+        throw new Error(
+          t('{text}；缺少 {env}', {
+            text,
+            env: env.join(locale.value === 'en' ? ', ' : '、'),
+          }),
+        )
       }
       throw new Error(text)
     }
     return body
   } catch (error) {
-    if (error.name === 'AbortError') throw new Error('创建语音会话超时，请检查 StepFun 桥和网络。')
+    if (error.name === 'AbortError') {
+      throw new Error(t('创建语音会话超时，请检查 StepFun 桥和网络。'))
+    }
     throw error
   } finally {
     clearTimeout(timer)
@@ -325,7 +344,7 @@ function pushMessage(role, text, timestamp = Date.now()) {
     id: `${role}-${timestamp}-${messages.value.length}`,
     role,
     text: clean,
-    time: new Date(timestamp).toLocaleTimeString('zh-CN', {
+    time: new Date(timestamp).toLocaleTimeString(locale.value === 'en' ? 'en-US' : 'zh-CN', {
       hour: '2-digit',
       minute: '2-digit',
     }),
@@ -406,11 +425,13 @@ function handleClientClose({ code, reason }) {
   audioActive.value = false
   if (ending.value) return
   if (code === 4401) {
-    errorText.value = '语音会话票据已失效，请重新开始。'
+    errorText.value = t('语音会话票据已失效，请重新开始。')
   } else if (code === 4403) {
-    errorText.value = '语音桥拒绝了当前页面来源，请检查 VOICE_CORS_ORIGINS。'
+    errorText.value = t('语音桥拒绝了当前页面来源，请检查 VOICE_CORS_ORIGINS。')
   } else {
-    errorText.value = `语音连接已断开${reason ? `：${reason}` : '，请重新开始。'}`
+    errorText.value = reason
+      ? t('语音连接已断开：{reason}，请重新开始。', { reason: t(reason) })
+      : t('语音连接已断开，请重新开始。')
   }
 }
 
@@ -423,7 +444,7 @@ async function sendText(text) {
   try {
     if (connected.value && client?.ready) {
       pushMessage('user', clean)
-      if (!client.sendText(clean)) throw new Error('语音连接尚未就绪')
+      if (!client.sendText(clean)) throw new Error(t('语音连接尚未就绪'))
       return
     }
     const sid = await ensureSession()
@@ -461,9 +482,14 @@ async function beginConversation() {
   delegations.value = []
   await loadVoiceConfig()
   if (!configured.value) {
+    const missingEnv = configMissing.value
     errorText.value = voiceConfig.value?.offline
-      ? '语音桥没有启动。请先运行 expresin-voice 的 doubao_server。'
-      : `语音服务未配置${configMissing.value.length ? '：' + configMissing.value.join('、') : ''}`
+      ? t('语音桥没有启动。请先运行 expresin-voice 的 doubao_server。')
+      : missingEnv.length
+        ? t('语音服务未配置：{detail}', {
+            detail: missingEnv.join(locale.value === 'en' ? ', ' : '、'),
+          })
+        : t('语音服务未配置')
     return
   }
 
@@ -507,7 +533,7 @@ async function beginConversation() {
     agentState.value = 'listening'
     startAnalysisLoop()
   } catch (error) {
-    errorText.value = cleanError(error, `无法建立${providerLabel.value}语音会话`)
+    errorText.value = cleanError(error, t('无法建立{provider}语音会话', { provider: providerLabel.value }))
     client?.close()
     client = null
     connected.value = false
@@ -657,7 +683,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <main class="jarvis-page" aria-label="Jarvis 语音助手">
+  <main class="jarvis-page" :aria-label="t('Jarvis 语音助手')">
     <GlassOrbStage
       ref="orbRef"
       :state="orbState"

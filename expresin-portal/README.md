@@ -35,7 +35,7 @@ text submissions fall back to the portal chat.
 
 | Path | Description |
 |---|---|
-| `src/views/` | Route pages: `WelcomeView` / `AuthView` (entry), `HomeView`, `VoiceLabView` (`/jarvis` glass orb), `SetupView` (新建实验), `RecognizeView` (数据识别), `ArchiveView` / `ArchiveDetailView`, `AdminView`, `ApiDocsView` |
+| `src/views/` | Route pages: `WelcomeView` / `AuthView` (entry), `HomeView`, `VoiceLabView` (`/jarvis` glass orb), `SetupView` (New Experiment), `RecognizeView` (Data Recognition), `ArchiveView` / `ArchiveDetailView`, `AdminView`, `ApiDocsView` |
 | `src/components/voice/` | Jarvis voice UI: `GlassOrbStage` (full-screen `/jarvis`), `FloatingVoiceOrb` (draggable global orb), and the WebGL `glass/` renderer, shaders and voice-state model |
 | `src/data/stepfunRealtime.js` | StepAudio/StepFun realtime client: mic capture, PCM streaming, playback and interruption, captions and playback-rate control |
 | `src/layouts/WorkbenchLayout.vue` | Three-column workbench (form · chat · inspector) with the shared header bar used by the wizard pages |
@@ -46,7 +46,7 @@ text submissions fall back to the portal chat.
 
 ## UI Architecture Notes (read before touching layout/transitions)
 
-- **Wizard step indicator** — the `录入 → 识别 → 归档` header steps follow the
+- **Wizard step indicator** — the `Setup → Recognize → Archive` header steps follow the
   classic Steps anatomy: numbered circular indicators, connectors tinted
   behind the current step and muted ahead, completed steps swap their number
   for a check, the current step carries `aria-current="step"`. Both wizard
