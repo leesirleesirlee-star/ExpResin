@@ -208,7 +208,7 @@ Voice gateway (`expresin-voice`, port 8010, outside the `/v1` API):
 
 - `GET  /api/voice/status` (configuration and missing environment variables)
 - `POST /api/voice/session` (bearer token → one-time ticket + `ws_url`)
-- `WS   /api/voice/stream` (ticket-authenticated StepAudio proxy)
+- `WS   /api/voice/stream` (ticket-authenticated voice proxy)
 
 Auth & admin:
 
