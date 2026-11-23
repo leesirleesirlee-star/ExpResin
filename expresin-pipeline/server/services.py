@@ -232,7 +232,7 @@ def _next_step(missing: list[dict]) -> str:
         return "必填信息已经齐全，确认无误后即可归档。"
     labels = "、".join(item["label"] for item in missing[:3])
     more = f" 等 {len(missing)} 项" if len(missing) > 3 else ""
-    return f"当前还缺少：{labels}{more}。你可以直接告诉我，也可以在右侧表单填写。"
+    return f"当前还缺少：{labels}{more}。你可以直接告诉我，也可以在左侧表单填写。"
 
 
 def conversation_reply(text: str, missing: list[dict]) -> str | None:

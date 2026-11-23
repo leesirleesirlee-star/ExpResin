@@ -1,10 +1,11 @@
 <script setup>
-import { computed } from 'vue'
+import { computed, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import AppHeader from './components/AppHeader.vue'
 import FloatingVoiceOrb from './components/voice/FloatingVoiceOrb.vue'
 import { useToast } from './composables/useToast.js'
 import { navDirection } from './router/index.js'
+import { close as closeVoiceRuntime } from './data/voiceRuntime.js'
 
 const { toasts, dismiss } = useToast()
 const route = useRoute()
@@ -12,6 +13,16 @@ const route = useRoute()
 /* 语音球只悬浮在实验流程的四个主页面上，/jarvis 有自己的全屏球。 */
 const orbRoutes = ['home', 'setup', 'recognize', 'archive']
 const showFloatingOrb = computed(() => orbRoutes.includes(String(route.name || '')))
+
+/* 语音会话跨页面存活，但只应该活在「有语音入口」的页面里：
+   离开这些页面（如管理后台、登录页）时立刻关闭，麦克风不会在后台一直采集。 */
+const voiceRoutes = [...orbRoutes, 'jarvis']
+watch(
+  () => route.name,
+  (name) => {
+    if (!voiceRoutes.includes(String(name || ''))) closeVoiceRuntime()
+  },
+)
 
 /* bare 路由（欢迎页 / 登录页）：无顶栏的全屏页，App.vue 网格也要让出顶栏行 */
 const bare = computed(() => Boolean(route.meta.bare))

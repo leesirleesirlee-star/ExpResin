@@ -317,6 +317,8 @@ export class StepFunRealtimeClient {
     onReasoning,
     onMetrics,
     onDelegation,
+    onNavigate,
+    onPageState,
     onError,
     onClose,
   } = {}) {
@@ -331,6 +333,8 @@ export class StepFunRealtimeClient {
     this.onReasoning = onReasoning
     this.onMetrics = onMetrics
     this.onDelegation = onDelegation
+    this.onNavigate = onNavigate
+    this.onPageState = onPageState
     this.onError = onError
     this.onClose = onClose
 
@@ -489,6 +493,23 @@ export class StepFunRealtimeClient {
     return true
   }
 
+  /** 上报当前页面与本页绑定的实验会话，让语音桥切换提示词与写入目标。 */
+  sendPage(page, sessionId = '') {
+    if (!this.ready || this.ws?.readyState !== WebSocket.OPEN) return false
+    const source = page && typeof page === 'object' ? page : { id: String(page || '') }
+    const payload = {
+      type: 'page',
+      page: {
+        id: source.id || '',
+        label: source.label || '',
+        path: source.path || '',
+      },
+    }
+    if (sessionId) payload.session_id = String(sessionId)
+    this.ws.send(JSON.stringify(payload))
+    return true
+  }
+
   cancelResponse() {
     if (this.ready && this.ws?.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify({ type: 'cancel' }))
@@ -633,6 +654,12 @@ export class StepFunRealtimeClient {
         break
       case 'delegation':
         this.onDelegation?.(message)
+        break
+      case 'navigate':
+        this.onNavigate?.(message)
+        break
+      case 'page_state':
+        this.onPageState?.(message)
         break
       case 'error':
         this.onError?.(message.message || 'StepFun 语音服务返回错误')

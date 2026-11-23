@@ -9,9 +9,12 @@ import PanelHead from '../components/PanelHead.vue'
 import BaseModal from '../components/BaseModal.vue'
 import { useToast } from '../composables/useToast.js'
 import { useI18n } from '../composables/useI18n.js'
+import { useVoicePage } from '../composables/useVoicePage.js'
+import { onVoiceEvent } from '../data/voicePages.js'
 import { collectIssues } from '../data/demo.js'
 import {
   analyteOptions,
+  appendMessage,
   confirmSession,
   initSession,
   loadSchemaColumns,
@@ -33,6 +36,24 @@ const STEPS = [
   { id: 'post', label: '识别' },
   { id: 'archive', label: '归档' },
 ]
+
+/* 数据识别页没有实验信息表单：语音只做解释与跳转，不写字段。
+   会话 ID 仍然上报，方便用户问“还缺哪些必填项”时读到正确草稿。 */
+useVoicePage({
+  id: 'recognize',
+  label: '数据识别',
+  path: '/recognize',
+  hasForm: false,
+  canRecord: false,
+  chatSync: true,
+  sessionId: () => session.sessionId,
+})
+
+const stopVoiceEvents = onVoiceEvent((type, payload) => {
+  if (type === 'caption' && payload?.role && payload?.text) {
+    appendMessage(payload.role, payload.text, { via: 'voice' })
+  }
+})
 
 const MAX_UPLOAD_MB = 50
 const fileInput = ref(null)
@@ -60,6 +81,7 @@ function stopUploadClock() {
   }
 }
 
+onUnmounted(() => { stopVoiceEvents() });
 onUnmounted(stopUploadClock)
 const streaming = ref(false)
 const archiving = ref(false)

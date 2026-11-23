@@ -105,6 +105,19 @@ class PortalClient:
             raise PortalError("ExpResin 接口返回格式异常")
         return body
 
+    async def session_exists(self, session_id: str) -> bool:
+        """校验某个会话是否属于当前登录用户（页面切换时防止写入他人会话）。"""
+        sid = str(session_id or "").strip()
+        if not sid:
+            return False
+        try:
+            await self._request("GET", f"/portal/assistant/sessions/{sid}", timeout=15)
+        except PortalError as exc:
+            if exc.status_code == 404:
+                return False
+            raise
+        return True
+
     async def get_state(self) -> dict[str, Any]:
         """并行取表单与缺失字段，避免串行多一次固定往返。"""
         form_task = self._request(

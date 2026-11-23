@@ -11,6 +11,7 @@ VOICE_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(VOICE_DIR))
 
 import stepfun_server as bridge  # noqa: E402
+import pages as page_registry  # noqa: E402
 
 
 class FakeWebSocket:
@@ -154,8 +155,26 @@ class StepFunHelpersTest(unittest.TestCase):
         names = [item["function"]["name"] for item in session["tools"]]
         self.assertEqual(
             names,
-            ["get_experiment_status", "record_experiment_details", "ask_deepseek"],
+            [
+                "get_experiment_status",
+                "record_experiment_details",
+                "ask_deepseek",
+                "open_page",
+            ],
         )
+
+    def test_pages_without_form_only_expose_read_only_tools(self) -> None:
+        page = page_registry.normalize_page("archive")
+        payload = bridge._session_payload(page=page)
+        names = [item["function"]["name"] for item in payload["session"]["tools"]]
+        self.assertEqual(names, ["ask_deepseek", "open_page"])
+        self.assertIn("实验档案", payload["session"]["instructions"])
+
+    def test_jarvis_page_forbids_claiming_a_form(self) -> None:
+        page = page_registry.normalize_page("jarvis")
+        instructions = bridge._instructions(page)
+        self.assertIn("语音台的草稿", instructions)
+        self.assertIn("没有", instructions)
 
     def test_compact_form_state_drops_empty_values_and_limits(self) -> None:
         state = bridge.compact_form_state(
@@ -185,8 +204,10 @@ class StepFunHelpersTest(unittest.TestCase):
             session_id="sess-1",
             user_id="user-1",
         )
-        ticket = bridge.issue_ticket(ctx)
-        self.assertEqual(bridge.consume_ticket(ticket).session_id, "sess-1")
+        ticket = bridge.issue_ticket(ctx, page="setup")
+        consumed = bridge.consume_ticket(ticket)
+        self.assertEqual(consumed.ctx.session_id, "sess-1")
+        self.assertEqual(consumed.page["id"], "setup")
         self.assertIsNone(bridge.consume_ticket(ticket))
 
     def test_status_describes_stepfun_transport(self) -> None:

@@ -8,7 +8,12 @@ import MetadataInspector from '../components/MetadataInspector.vue'
 import PanelHead from '../components/PanelHead.vue'
 import { useToast } from '../composables/useToast.js'
 import { useI18n } from '../composables/useI18n.js'
+import { useVoicePage } from '../composables/useVoicePage.js'
+import { onVoiceEvent } from '../data/voicePages.js'
+import { transcript, voiceRuntime } from '../data/voiceRuntime.js'
 import {
+  appendMessage,
+  applyFormState,
   confirmSession,
   deferField,
   deferredFields,
@@ -30,19 +35,65 @@ const { t } = useI18n()
 const streaming = ref(false)
 const archiving = ref(false)
 
+/* 页面意识：新建实验页是本轮语音改造的主战场。
+   语音桥据此声明“左侧表单”并开放写入工具，同时复用本页的实验会话。 */
+useVoicePage({
+  id: 'setup',
+  label: '新建实验',
+  path: '/setup',
+  hasForm: true,
+  formPosition: '左侧',
+  canRecord: true,
+  chatSync: true,
+  sessionId: () => session.sessionId,
+  onTypedText: (text) => onSend(text),
+})
+
+/* 语音写字段后把快照并进同一份 drafts；语音字幕也进入中栏对话，形成完整记录。 */
+const stopVoiceEvents = onVoiceEvent((type, payload) => {
+  if (type === 'form_state') {
+    applyFormState(payload)
+    return
+  }
+  if (type === 'caption' && payload?.role && payload?.text) {
+    appendMessage(payload.role, payload.text, { via: 'voice' })
+  }
+})
+
 const STEPS = [
   { id: 'pre', label: '录入' },
   { id: 'post', label: '识别' },
   { id: 'archive', label: '归档' },
 ]
 
+/**
+ * 从语音台带过来的会话：把跨页面语音记录补进中栏对话。
+ * 只有「语音会话与本页实验会话是同一个」时才补，避免污染无关实验。
+ */
+function seedVoiceHistory() {
+  if (!voiceRuntime.sessionId || voiceRuntime.sessionId !== session.sessionId) return
+  const seen = new Set(
+    session.messages.map((item) => `${item.role}:${String(item.content || '').trim()}`),
+  )
+  for (const item of transcript) {
+    const text = String(item.text || '').trim()
+    if (!text) continue
+    const key = `${item.role}:${text}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    appendMessage(item.role, text, { via: item.via || 'voice' })
+  }
+}
+
 onMounted(async () => {
   const resumeId = typeof route.query.session === 'string' ? route.query.session : ''
   if (resumeId) await resumeSession(resumeId)
   else await initSession()
+  seedVoiceHistory()
 })
 
 onBeforeUnmount(() => {
+  stopVoiceEvents()
   void flushDrafts()
 })
 
@@ -129,7 +180,7 @@ async function onConfirm() {
         :messages="session.messages"
         :streaming="streaming"
         placeholder="例：120 mg A600 树脂 + 50 mL 溶液做 SO4 吸附"
-        hint="支持中文自然语言。Jarvis 只负责记录与校验，不做科学推理。"
+        hint="支持中文自然语言，也可以点右下角语音球直接说，两条路径都会填进左侧表单。Jarvis 只负责记录与校验，不做科学推理。"
         @send="onSend"
       />
     </template>

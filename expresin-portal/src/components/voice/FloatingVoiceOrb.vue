@@ -1,16 +1,29 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { GlassOrbRenderer } from './glass/glassRenderer.js'
 import { GlassVoiceState } from './glass/glassState.js'
-import { StepFunRealtimeClient } from '../../data/stepfunRealtime.js'
 import { api } from '../../data/api.js'
-import { auth } from '../../data/auth.js'
+import {
+  bind as bindVoice,
+  getClient as getVoiceClient,
+  isLive as isVoiceLive,
+  open as openVoice,
+  startMic as startVoiceMic,
+  stopMic as stopVoiceMic,
+  voiceRuntime,
+} from '../../data/voiceRuntime.js'
+import { PAGE_CATALOG, syncRoutePage, voicePage, voicePagePayload } from '../../data/voicePages.js'
 import { useTheme } from '../../composables/useTheme.js'
 import { useI18n } from '../../composables/useI18n.js'
+import { useToast } from '../../composables/useToast.js'
 
 const emit = defineEmits(['submit'])
+const route = useRoute()
+const router = useRouter()
 const { theme } = useTheme()
 const { t } = useI18n()
+const toast = useToast()
 const surfaceColor = computed(() => (theme.value === 'dark' ? '#171613' : '#f7f5f0'))
 
 const VOICE_API = (import.meta.env.VITE_VOICE_API_BASE || 'http://127.0.0.1:8010').replace(/\/$/, '')
@@ -82,8 +95,24 @@ let pageHoldStart = null
 
 let voiceClient = null
 let voiceConnecting = null
+let unbindVoice = null
 let sessionId = ''
 let speakingUtterance = null
+
+/* 小球用的是和语音台同一套玻璃渲染器：把状态喂给它，thinking 时会切到
+   环绕小点的动画（语音台里 DeepSeek 思考时的同一个特效），而不是停在波纹上。 */
+const ORB_MODES = ['idle', 'listening', 'thinking', 'speaking']
+watch(
+  voiceState,
+  (state) => visualState.select(ORB_MODES.includes(state) ? state : 'idle'),
+  { immediate: true },
+)
+
+const composerPlaceholder = computed(() => {
+  if (voiceState.value === 'thinking') return t('思考中…')
+  if (micOn.value) return t('正在聆听…说完按 Enter 发送')
+  return t('问 Jarvis，或输入指令…')
+})
 
 /* ---------------- 位置与拖拽 ---------------- */
 
@@ -307,56 +336,118 @@ function resolveWsUrl(raw) {
   }
 }
 
+const pageSessionId = computed(() => String(voicePage.value.sessionId || ''))
+
+/**
+ * 语音会话优先复用当前页面正在编辑的实验会话。
+ * 否则语音写入的是另一份草稿：表单不动、助手却说“已填好”。
+ */
+function waitForPageSession(timeoutMs = 2500) {
+  if (pageSessionId.value) return Promise.resolve(pageSessionId.value)
+  return new Promise((resolve) => {
+    const started = performance.now()
+    const tick = () => {
+      if (pageSessionId.value) {
+        resolve(pageSessionId.value)
+        return
+      }
+      if (performance.now() - started >= timeoutMs) {
+        resolve('')
+        return
+      }
+      window.setTimeout(tick, 120)
+    }
+    tick()
+  })
+}
+
 async function ensureHttpSession() {
+  let pageSession = pageSessionId.value
+  if (!pageSession && voicePage.value.hasForm) {
+    // 新建实验页的会话是 onCreate 时异步创建的：等它建好再连，避免语音写进另一份草稿。
+    pageSession = await waitForPageSession()
+  }
+  if (pageSession) {
+    sessionId = pageSession
+    return pageSession
+  }
   if (sessionId) return sessionId
   const created = await api.createSession({ template_id: 'expresin_template_v1', project_id: 'DEMO' })
   sessionId = created.id
   return sessionId
 }
 
+/** 把当前页面与本页会话上报给语音桥，决定工具集与写入口径。 */
+function sendPageContext(client = voiceClient) {
+  if (!client?.ready) return
+  client.sendPage(voicePagePayload(), pageSessionId.value)
+}
+
+/** 语音桥要求跳页：先广播给页面模块，再真正路由跳转。 */
+function handleNavigate(message) {
+  const target = String(message?.page || '')
+  const page = PAGE_CATALOG[target]
+  if (!page?.path) return
+  if (route.path === page.path) return
+  router.push(page.path).catch(() => {
+    /* 路由跳转失败时保持当前页面，语音会话不中断 */
+  })
+}
+
+/** 本页的回调只负责渲染；连接与记录由全局语音运行时统一持有。 */
+function attachHandlers() {
+  unbindVoice?.()
+  unbindVoice = bindVoice({
+    onState: (state) => {
+      voiceState.value = state || 'idle'
+    },
+    onCaption: handleCaption,
+    onNavigate: handleNavigate,
+    onClose: () => {
+      voiceClient = null
+      micOn.value = false
+      voiceState.value = 'idle'
+    },
+  })
+}
+
 async function ensureVoiceClient() {
+  // 跳页交接过来的活动会话：直接复用，不重连（这是语音不中断的关键）。
+  if (
+    isVoiceLive() &&
+    getVoiceClient() &&
+    (!pageSessionId.value || pageSessionId.value === voiceRuntime.sessionId)
+  ) {
+    voiceClient = getVoiceClient()
+    sessionId = voiceRuntime.sessionId || sessionId
+    attachHandlers()
+    sendPageContext(voiceClient)
+    return voiceClient
+  }
   if (voiceClient?.ready) return voiceClient
   if (voiceConnecting) return voiceConnecting
   voiceConnecting = (async () => {
     try {
-      const sid = await ensureHttpSession()
-      const controller = new AbortController()
-      const timer = window.setTimeout(() => controller.abort(), 12000)
-      let response
-      try {
-        response = await fetch(`${VOICE_API}/api/voice/session`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${auth.token}`,
-          },
-          body: JSON.stringify({ session_id: sid }),
-          signal: controller.signal,
-        })
-      } finally {
-        window.clearTimeout(timer)
+      let pageSession = pageSessionId.value
+      if (!pageSession && voicePage.value.hasForm) {
+        // 新建实验页的会话是 onCreate 时异步创建的：等它建好再连，避免写进另一份草稿。
+        pageSession = await waitForPageSession()
       }
-      if (!response.ok) throw new Error(`voice session HTTP ${response.status}`)
-      const credentials = await response.json()
-      const wsUrl = new URL(resolveWsUrl(credentials.ws_url))
-      const client = new StepFunRealtimeClient({
-        inputSampleRate: Number(credentials.input_rate) || 24000,
-        fullDuplex: Boolean(credentials.full_duplex),
-        serverSpeed: Boolean(credentials.full_duplex) && credentials.provider === 'doubao',
-        onState: (state) => { voiceState.value = state || 'idle' },
-        onCaption: handleCaption,
-        onError: () => {},
-        onClose: () => {
-          voiceClient = null
-          micOn.value = false
-          voiceState.value = 'idle'
-        },
+      attachHandlers()
+      await openVoice({
+        sessionId: pageSession,
+        page: voicePagePayload(),
+        // 打字提问不应该顺手打开麦克风；开麦只由用户点麦克风触发。
+        autoMic: false,
       })
-      await client.connect(wsUrl.toString())
-      voiceClient = client
-      return client
+      voiceClient = getVoiceClient()
+      sessionId = voiceRuntime.sessionId || sessionId
+      sendPageContext(voiceClient)
+      return voiceClient
     } catch (error) {
+      // 以前这里只打 console.warn，用户看到的就是"点了没反应"；现在明确告知原因。
       console.warn('[FloatingVoiceOrb] voice backend unavailable:', error)
+      toast.show(error?.message || t('语音服务暂时不可用，请稍后重试'), { tone: 'error' })
       voiceClient = null
       return null
     } finally {
@@ -367,9 +458,10 @@ async function ensureVoiceClient() {
 }
 
 function handleCaption({ role, text } = {}) {
-  if (role !== 'user') return
   const clean = String(text || '').trim()
-  if (clean) draft.value = clean
+  if (!clean) return
+  // 字幕的落库与广播由 voiceRuntime 统一处理，这里只更新气泡上的临时文本，避免重复入账。
+  if (role === 'user') draft.value = clean
 }
 
 async function toggleMic() {
@@ -382,7 +474,7 @@ async function toggleMic() {
   try {
     const client = await ensureVoiceClient()
     if (!client) return
-    await client.startMic()
+    await startVoiceMic()
     micOn.value = true
   } catch (error) {
     console.warn('[FloatingVoiceOrb] mic unavailable:', error)
@@ -398,7 +490,7 @@ async function openMic() {
   try {
     const client = await ensureVoiceClient()
     if (!client) return
-    await client.startMic()
+    await startVoiceMic()
     micOn.value = true
   } catch (error) {
     console.warn('[FloatingVoiceOrb] mic unavailable:', error)
@@ -437,11 +529,8 @@ function scheduleActionHide() {
 
 function stopMic() {
   if (!micOn.value) return
-  try {
-    voiceClient?.stopMic()
-  } catch {
-    /* ignore */
-  }
+  // 只停采集，不关连接；运行时同步 micOn，跳页后新页面不会误显示“正在听”。
+  stopVoiceMic()
   micOn.value = false
 }
 
@@ -466,6 +555,16 @@ async function httpAsk(text) {
 
 async function dispatchText(text) {
   emit('submit', text)
+  // 有表单的页面把输入交给页面自己的处理器，和在中栏打字完全同一条链路。
+  const typed = voicePage.value.onTypedText
+  if (typeof typed === 'function') {
+    try {
+      await typed(text)
+      return
+    } catch (error) {
+      console.warn('[FloatingVoiceOrb] page typed handler failed:', error)
+    }
+  }
   const client = await ensureVoiceClient()
   if (client?.ready && client.sendText(text)) return
   try {
@@ -554,6 +653,22 @@ function onResize() {
 
 watch(surfaceColor, (color) => renderer?.setBackground(color))
 
+/* 路由切换 = 页面语义切换：先更新激活页面，再把新页面同步给已建立的语音会话。
+   目标页没有登记时也会落到 pageCatalog 的保守画像，不会继续沿用上一页的能力。 */
+watch(
+  () => route.name,
+  (name) => {
+    syncRoutePage(name)
+    sendPageContext()
+  },
+)
+
+/* 页面会话是异步创建的（新建实验页 initSession）；建好后立即上报给语音桥。 */
+watch(
+  () => `${voicePage.value.id}|${pageSessionId.value}`,
+  () => sendPageContext(),
+)
+
 watch(hidden, (value) => {
   if (value) {
     cancelAnimationFrame(raf)
@@ -565,8 +680,18 @@ watch(hidden, (value) => {
 })
 
 onMounted(() => {
+  syncRoutePage(route.name)
   pos.value = loadPos()
   initRenderer()
+  // 语音跳页过来的活动会话：接管状态与麦克风，用户可以直接继续说。
+  if (isVoiceLive()) {
+    voiceClient = getVoiceClient()
+    sessionId = voiceRuntime.sessionId || sessionId
+    voiceState.value = 'listening'
+    micOn.value = voiceRuntime.micOn
+    attachHandlers()
+    sendPageContext(voiceClient)
+  }
   document.addEventListener('pointerdown', onDocumentPointerDown, true)
   window.addEventListener('pointermove', onDocumentPointerMove, true)
   window.addEventListener('pointerup', onDocumentPointerUp, true)
@@ -585,8 +710,9 @@ onBeforeUnmount(() => {
   window.removeEventListener('pointerup', onDocumentPointerUp, true)
   window.removeEventListener('resize', onResize)
   window.removeEventListener('pointermove', onOrbPointerMove)
-  stopMic()
-  voiceClient?.close()
+  // 只撤销本页绑定：语音连接归全局运行时所有，页面切换不能把它关掉。
+  unbindVoice?.()
+  unbindVoice = null
   voiceClient = null
   try { window.speechSynthesis?.cancel() } catch { /* ignore */ }
   renderer?.destroy()
@@ -687,7 +813,7 @@ onBeforeUnmount(() => {
         v-model="draft"
         class="orb-input"
         type="text"
-        :placeholder="micOn ? t('正在聆听…说完按 Enter 发送') : t('问 Jarvis，或输入指令…')"
+        :placeholder="composerPlaceholder"
         autocomplete="off"
         spellcheck="false"
       />

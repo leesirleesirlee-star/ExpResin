@@ -1,13 +1,30 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { RouterLink } from 'vue-router'
+import { RouterLink, useRouter } from 'vue-router'
 import GlassOrbStage from '../components/voice/GlassOrbStage.vue'
-import { StepFunRealtimeClient } from '../data/stepfunRealtime.js'
 import { api } from '../data/api.js'
 import { auth } from '../data/auth.js'
+import {
+  bind as bindVoice,
+  clearTranscript,
+  close as closeVoice,
+  getClient as getVoiceClient,
+  isHandoff,
+  isLive as isVoiceLive,
+  markHandoff,
+  open as openVoice,
+  pushTranscript,
+  startMic as startVoiceMic,
+  stopMic as stopVoiceMic,
+  transcript,
+  voiceRuntime,
+} from '../data/voiceRuntime.js'
+import { useVoicePage } from '../composables/useVoicePage.js'
+import { PAGE_CATALOG, voicePagePayloadFor } from '../data/voicePages.js'
 import { useI18n } from '../composables/useI18n.js'
 
 const { locale, t } = useI18n()
+const router = useRouter()
 
 const VOICE_API = (import.meta.env.VITE_VOICE_API_BASE || 'http://127.0.0.1:8010').replace(/\/$/, '')
 const MAX_MESSAGES = 36
@@ -67,7 +84,21 @@ const confirming = ref(false)
 const createdExperiment = ref(null)
 const reducedMotion = ref(false)
 
+/* 语音实验台：没有可填表单，只有草稿状态面板。
+   语音桥据此禁用“已填入表单”的说法，并在用户要正式填表时跳到新建实验页。 */
+useVoicePage({
+  id: 'jarvis',
+  label: '语音实验台',
+  path: '/jarvis',
+  hasForm: false,
+  formScope: 'draft',
+  canRecord: true,
+  chatSync: false,
+  sessionId: () => sessionId.value,
+})
+
 let client = null
+let unbindVoice = null
 let previewTimer = null
 let confirmTimer = null
 let analysisRaf = 0
@@ -241,62 +272,6 @@ async function ensureSession() {
   return created.id
 }
 
-function resolveWsUrl(raw) {
-  if (!raw) return ''
-  try {
-    const url = new URL(raw, VOICE_API)
-    if (url.protocol === 'http:') url.protocol = 'ws:'
-    if (url.protocol === 'https:') url.protocol = 'wss:'
-    return url.toString()
-  } catch {
-    return raw
-  }
-}
-
-async function requestVoiceSession(sid) {
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 15000)
-  try {
-    const response = await fetch(`${VOICE_API}/api/voice/session`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${auth.token}`,
-      },
-      body: JSON.stringify({ session_id: sid }),
-      signal: controller.signal,
-    })
-    const body = await response.json().catch(() => ({}))
-    if (!response.ok) {
-      const detail = body.detail
-      const text =
-        typeof detail === 'string'
-          ? t(detail)
-          : detail?.message
-            ? t(detail.message)
-            : t('创建语音会话失败（HTTP {status}）', { status: response.status })
-      const env = detail?.missing_env || body.missing_env
-      if (Array.isArray(env) && env.length) {
-        throw new Error(
-          t('{text}；缺少 {env}', {
-            text,
-            env: env.join(locale.value === 'en' ? ', ' : '、'),
-          }),
-        )
-      }
-      throw new Error(text)
-    }
-    return body
-  } catch (error) {
-    if (error.name === 'AbortError') {
-      throw new Error(t('创建语音会话超时，请检查 StepFun 桥和网络。'))
-    }
-    throw error
-  } finally {
-    clearTimeout(timer)
-  }
-}
-
 function startAnalysisLoop() {
   cancelAnimationFrame(analysisRaf)
   const tick = (now) => {
@@ -350,6 +325,8 @@ function pushMessage(role, text, timestamp = Date.now()) {
     }),
   })
   if (messages.value.length > MAX_MESSAGES) messages.value.splice(0, messages.value.length - MAX_MESSAGES)
+  // 打字提问同样进跨页面记录，跳转后新页面能看到完整上下文。
+  pushTranscript(role, clean, timestamp, 'text')
 }
 
 function handleCaption({ role, text, final }, timestamp = Date.now()) {
@@ -435,6 +412,28 @@ function handleClientClose({ code, reason }) {
   }
 }
 
+/**
+ * 语音要求跳页。从语音台去新建实验页时把当前草稿会话一并带过去，
+ * 这样用户在新页面看到的就是刚才说的字段，而不是一张空表单。
+ */
+function handleVoiceNavigate(message) {
+  const target = String(message?.page || '')
+  const page = PAGE_CATALOG[target]
+  if (!page?.path) return
+  const sid = sessionId.value
+  // 关键：不关闭语音连接，只标记「语音驱动的交接」，让新页面接管同一个会话。
+  markHandoff()
+  if (target === 'setup' && sid) {
+    router
+      .push({ path: page.path, query: { session: sid } })
+      .catch(() => {
+        /* 跳转失败时留在语音台，连接保持，用户可以直接继续说 */
+      })
+    return
+  }
+  router.push(page.path).catch(() => {})
+}
+
 async function sendText(text) {
   const clean = String(text || '').trim()
   if (!clean || textSending.value) return
@@ -459,6 +458,43 @@ async function sendText(text) {
   }
 }
 
+/** 语音运行时只保存一份连接：本页每次挂载都把回调重新绑到最新组件实例上。 */
+function attachHandlers() {
+  unbindVoice?.()
+  unbindVoice = bindVoice({
+    onReady: (info) => {
+      activeModel.value = info?.model || activeModel.value
+    },
+    onState: handleState,
+    onCaption: handleCaption,
+    onFormState: applyFormState,
+    onReasoning: handleReasoning,
+    onMetrics: handleMetrics,
+    onDelegation: handleDelegation,
+    onNavigate: handleVoiceNavigate,
+    onError: (message) => {
+      errorText.value = message
+    },
+    onClose: handleClientClose,
+  })
+}
+
+/** 从跨页面记录恢复对话，保证「跳走再回来」历史还在。 */
+function restoreTranscript() {
+  if (!transcript.length || messages.value.length) return
+  for (const item of transcript) {
+    const text = String(item.text || '').trim()
+    if (!text) continue
+    finalFingerprints.add(`${item.role}:${text.toLowerCase()}`)
+    messages.value.push({
+      id: item.id,
+      role: item.role,
+      text,
+      time: item.time,
+    })
+  }
+}
+
 async function beginConversation() {
   if (starting.value || connected.value) return
   errorText.value = ''
@@ -475,6 +511,7 @@ async function beginConversation() {
   createdExperiment.value = null
   finalFingerprints.clear()
   messages.value = []
+  clearTranscript()
   userInterim.value = ''
   assistantInterim.value = ''
   lastReasoning.value = null
@@ -497,44 +534,24 @@ async function beginConversation() {
   stopPreview()
   try {
     const sid = await ensureSession()
-    const credentials = await requestVoiceSession(sid)
-    activeModel.value = credentials.model || voiceConfig.value?.model || ''
-    const inputRate = Number(credentials.input_rate || voiceConfig.value?.input_rate) || 24000
-    const fullDuplex = Boolean(
-      credentials.full_duplex ?? voiceConfig.value?.full_duplex,
-    )
-    const serverSpeed = fullDuplex && voiceConfig.value?.provider === 'doubao'
-    client = new StepFunRealtimeClient({
+    // 连接生命周期交给全局运行时：离开本页时语音会话不关闭，页面只解绑回调。
+    attachHandlers()
+    await openVoice({
+      sessionId: sid,
+      page: voicePagePayloadFor('jarvis'),
+      voice: selectedVoice.value,
       speed: playbackSpeed.value,
-      inputSampleRate: inputRate,
-      fullDuplex,
-      serverSpeed,
-      onReady: (info) => {
-        activeModel.value = info.model || activeModel.value
-      },
-      onState: handleState,
-      onCaption: handleCaption,
-      onFormState: applyFormState,
-      onReasoning: handleReasoning,
-      onMetrics: handleMetrics,
-      onDelegation: handleDelegation,
-      onError: (message) => {
-        errorText.value = message
-      },
-      onClose: handleClientClose,
+      autoMic: true,
     })
-    const wsUrl = new URL(resolveWsUrl(credentials.ws_url))
-    wsUrl.searchParams.set('voice', selectedVoice.value)
-    wsUrl.searchParams.set('speed', playbackSpeed.value)
-    await client.connect(wsUrl.toString())
-    await client.startMic()
-    micEnabled.value = true
+    client = getVoiceClient()
+    activeModel.value = voiceRuntime.model || voiceConfig.value?.model || ''
+    micEnabled.value = voiceRuntime.micOn
     connected.value = true
     agentState.value = 'listening'
     startAnalysisLoop()
   } catch (error) {
     errorText.value = cleanError(error, t('无法建立{provider}语音会话', { provider: providerLabel.value }))
-    client?.close()
+    closeVoice()
     client = null
     connected.value = false
     micEnabled.value = false
@@ -547,22 +564,15 @@ async function beginConversation() {
 async function toggleMic() {
   if (!client || !connected.value) return
   try {
-    if (agentState.value === 'speaking' || client.isPlaying()) {
-      client.interrupt()
-      if (!micEnabled.value) {
-        await client.startMic({ guardMs: 0 })
-        micEnabled.value = true
-      }
-      agentState.value = 'listening'
+    if (micEnabled.value) {
+      // 麦克风开着时再点即静音：只停采集，不打断正在进行的播报。
+      stopVoiceMic()
+      micEnabled.value = false
       return
     }
-    const next = !micEnabled.value
-    if (next) {
-      await client.startMic()
-    } else {
-      client.stopMic()
-    }
-    micEnabled.value = next
+    await startVoiceMic()
+    micEnabled.value = true
+    if (agentState.value !== 'speaking') agentState.value = 'listening'
   } catch (error) {
     errorText.value = cleanError(error, '无法切换麦克风')
   }
@@ -572,7 +582,7 @@ async function endConversation({ silent = false } = {}) {
   if (ending.value) return
   ending.value = true
   try {
-    client?.close()
+    closeVoice()
     client = null
   } finally {
     connected.value = false
@@ -651,6 +661,7 @@ function resetLab() {
   fields.value = []
   missing.value = []
   messages.value = []
+  clearTranscript()
   userInterim.value = ''
   assistantInterim.value = ''
   finalFingerprints.clear()
@@ -670,6 +681,16 @@ onMounted(async () => {
   reducedMotion.value = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches || false
   await loadVoiceConfig()
   startAnalysisLoop()
+  // 从其它页面带着活动语音会话回来：直接接管，不重连、不清空历史。
+  if (isVoiceLive()) {
+    client = getVoiceClient()
+    connected.value = true
+    micEnabled.value = voiceRuntime.micOn
+    agentState.value = 'listening'
+    sessionId.value = voiceRuntime.sessionId || sessionId.value
+    attachHandlers()
+    restoreTranscript()
+  }
 })
 
 onBeforeUnmount(() => {
@@ -677,8 +698,13 @@ onBeforeUnmount(() => {
   cancelAnimationFrame(analysisRaf)
   if (previewTimer) clearInterval(previewTimer)
   if (confirmTimer) clearTimeout(confirmTimer)
-  client?.close()
-  client = null
+  // 只撤销本页绑定。语音驱动的跳页要保留连接；普通离开页面才真正关闭。
+  unbindVoice?.()
+  unbindVoice = null
+  if (!isHandoff()) {
+    closeVoice()
+    client = null
+  }
 })
 </script>
 

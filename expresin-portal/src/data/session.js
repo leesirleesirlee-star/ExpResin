@@ -175,6 +175,28 @@ export const deferredFields = computed(() =>
     .map(([path, d]) => ({ field_path: path, label: templateFields.value[path]?.label || path })),
 )
 
+let messageSeq = 0
+
+/**
+ * 追加一条对话消息。语音转写与文字输入共用这一条消息流，
+ * 因此语音填表和打字填表在同一处留下记录。
+ */
+export function appendMessage(role, content, { via = '' } = {}) {
+  const text = String(content || '').trim()
+  if (!text) return
+  const last = session.messages[session.messages.length - 1]
+  if (last && last.role === role && String(last.content || '') === text) return
+  session.messages.push({
+    id: `msg-${Date.now()}-${messageSeq++}`,
+    role,
+    content: text,
+    via,
+  })
+  if (session.messages.length > 120) {
+    session.messages.splice(0, session.messages.length - 120)
+  }
+}
+
 export function applyFormState(formState) {
   if (!formState) return
   for (const item of formState.fields ?? formState) {
@@ -252,7 +274,7 @@ async function initializeSession(initial = {}) {
   session.messages.push({
     role: 'assistant',
     content:
-      '我是 Jarvis，负责记录这次实验。你可以直接用一句话告诉我实验安排，例如：“今天用 120 mg 的 A600 树脂和 50 mL 溶液做 SO4 的批次吸附，初始浓度 100 mg/L”。我会自动填入右侧表单，并提示还缺哪些必填信息。',
+      '我是 Jarvis，负责记录这次实验。你可以直接用一句话告诉我实验安排，例如：“今天用 120 mg 的 A600 树脂和 50 mL 溶液做 SO4 的批次吸附，初始浓度 100 mg/L”。我会自动填入左侧表单，并提示还缺哪些必填信息。',
   })
   session.ready = true
   return session
@@ -324,7 +346,7 @@ export async function sendMessage(text) {
       return
     } catch (e) {
       const content = e.timeout
-        ? '模型响应超时，这次描述暂未写入。你可以重试，或直接在右侧表单填写。'
+        ? '模型响应超时，这次描述暂未写入。你可以重试，或直接在左侧表单填写。'
         : e.status === 502
           ? '模型服务暂时不可用，这次描述暂未写入。你可以稍后重试，或直接填写表单。'
           : '消息发送失败（{message}），请稍后重试或直接在表单中填写。'

@@ -70,7 +70,6 @@ const quickPrompts = ['新建一个标定曲线实验', '记录今天的实验�
 const statusCopy = { idle: '待命', listening: '聆听中', thinking: '思考中', speaking: '播报中', muted: '已静音', error: '连接中断' }
 const surfaceColor = computed(() => (theme.value === 'dark' ? '#171613' : '#f7f5f0'))
 const stateLabel = computed(() => t(statusCopy[props.state] || '待命'))
-const interrupting = computed(() => props.connected && (props.state === 'speaking' || props.audioActive))
 const elapsedLabel = computed(() => `${String(Math.floor(elapsedSeconds.value / 60)).padStart(2, '0')}:${String(elapsedSeconds.value % 60).padStart(2, '0')}`)
 
 function lastText(role) {
@@ -125,6 +124,11 @@ function startConversation() {
 }
 function startVoice() {
   if (settingsOpen.value) closeSettings()
+  // 已连接时这个键就是麦克风开关：再点静音，再点恢复。
+  if (props.connected) {
+    emit('toggle-mic')
+    return
+  }
   emit('start')
 }
 function exitVoice() {
@@ -505,8 +509,9 @@ defineExpose({ setLevels, open: openSurface, close: closeSurface })
           <button v-for="prompt in quickPrompts" :key="prompt" type="button" @click="usePrompt(prompt)">{{ t(prompt) }}<span aria-hidden="true">↗</span></button>
         </div>
         <div class="hero-actions">
-          <button class="hero-icon hero-icon--primary" type="button" :aria-label="t('开始语音')" :disabled="starting" @click="startVoice">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v9m0 0a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v3a3 3 0 0 0 3 3Z" /><path d="M5 10a7 7 0 0 0 14 0M12 17v4M9 21h6" /></svg>
+          <button class="hero-icon hero-icon--primary" :class="{ 'is-live': connected && micEnabled }" type="button" :aria-label="connected ? (micEnabled ? t('静音') : t('恢复')) : t('开始语音')" :disabled="starting" @click="startVoice">
+            <svg v-if="!connected || micEnabled" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v9m0 0a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v3a3 3 0 0 0 3 3Z" /><path d="M5 10a7 7 0 0 0 14 0M12 17v4M9 21h6" /></svg>
+            <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l16 16M9 5a3 3 0 0 1 6 0v5M5 10a7 7 0 0 0 11 5.7M12 17v4M9 21h6" /></svg>
           </button>
           <button ref="heroSoundButtonRef" class="hero-icon" :class="{ 'is-active': settingsOpen }" type="button" :aria-expanded="settingsOpen" :aria-label="t('播报音色与速度')" @click="toggleSettings">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h10m4 0h2M4 17h2m4 0h10M14 4v6M6 14v6" /></svg>
@@ -572,10 +577,10 @@ defineExpose({ setLevels, open: openSurface, close: closeSurface })
             <button v-if="!connected" class="dock-button dock-button--primary" type="button" :disabled="starting" @click="startConversation">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 3v9m0 0a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v3a3 3 0 0 0 3 3Z" /><path d="M5 10a7 7 0 0 0 14 0M12 17v4M9 21h6" /></svg><span>{{ starting ? t('连接中') : t('开始') }}</span>
             </button>
-            <button v-else class="dock-button dock-button--primary" :class="{ 'is-muted': !micEnabled && !interrupting }" type="button" @click="emit('toggle-mic')">
-              <svg v-if="micEnabled || interrupting" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 3v9m0 0a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v3a3 3 0 0 0 3 3Z" /><path d="M5 10a7 7 0 0 0 14 0M12 17v4M9 21h6" /></svg>
+            <button v-else class="dock-button dock-button--primary" :class="{ 'is-muted': !micEnabled, 'is-live': micEnabled }" type="button" @click="emit('toggle-mic')">
+              <svg v-if="micEnabled" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 3v9m0 0a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v3a3 3 0 0 0 3 3Z" /><path d="M5 10a7 7 0 0 0 14 0M12 17v4M9 21h6" /></svg>
               <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 4l16 16M9 5a3 3 0 0 1 6 0v5M5 10a7 7 0 0 0 11 5.7M12 17v4M9 21h6" /></svg>
-              <span>{{ interrupting ? t('打断') : micEnabled ? t('静音') : t('恢复') }}</span>
+              <span>{{ micEnabled ? t('静音') : t('恢复') }}</span>
             </button>
             <button ref="keyboardButtonRef" class="dock-button" :class="{ 'is-active': keyboardOpen }" type="button" :aria-pressed="keyboardOpen" @click="toggleKeyboard"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M3 6h18v12H3zM7 10h.01M11 10h.01M15 10h.01M7 14h10" /></svg><span>{{ t('键盘') }}</span></button>
             <button ref="historyButtonRef" class="dock-button" :class="{ 'is-active': historyOpen }" type="button" :aria-pressed="historyOpen" @click="toggleHistory"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M5 5h14v14H5zM8 9h8M8 13h6" /></svg><span>{{ t('记录') }}</span></button>
@@ -648,8 +653,10 @@ defineExpose({ setLevels, open: openSurface, close: closeSurface })
 .hero-icon:hover, .hero-icon:focus-visible { background: linear-gradient(160deg, rgba(255,255,255,.36), rgba(255,255,255,0) 48%), color-mix(in srgb, var(--panel-solid) 55%, transparent); border-color: color-mix(in srgb, var(--accent) 40%, var(--line)); box-shadow: inset 0 1px 0 rgba(255,255,255,.6), inset 0 -8px 16px color-mix(in srgb, var(--accent) 10%, transparent), 0 10px 24px -12px color-mix(in srgb, var(--accent) 55%, transparent); transform: translateY(-2px) scale(1.04); -webkit-backdrop-filter: blur(12px) saturate(1.35); backdrop-filter: blur(12px) saturate(1.35); }
 .hero-icon:disabled { opacity: .42; cursor: not-allowed; }
 .hero-icon.is-active { border-color: var(--accent-border); background: var(--accent-soft); color: var(--accent-deep); }
-.hero-icon--primary { border-color: var(--accent-deep); background: var(--accent); color: #fff; }
-.hero-icon--primary:hover, .hero-icon--primary:focus-visible { border-color: var(--accent-deep); background: var(--accent-deep); color: #fff; box-shadow: inset 0 1px 0 rgba(255,255,255,.4), 0 12px 26px -12px color-mix(in srgb, var(--accent) 70%, transparent); -webkit-backdrop-filter: none; backdrop-filter: none; }
+.hero-icon--primary { border-color: color-mix(in srgb, var(--panel-solid) 62%, var(--line)); background: color-mix(in srgb, var(--panel-solid) 38%, transparent); color: var(--ink-2); box-shadow: inset 0 1px 0 rgba(255,255,255,.34); -webkit-backdrop-filter: blur(10px) saturate(1.2); backdrop-filter: blur(10px) saturate(1.2); }
+.hero-icon--primary:hover, .hero-icon--primary:focus-visible { border-color: color-mix(in srgb, var(--accent) 46%, var(--line)); background: color-mix(in srgb, var(--panel-solid) 62%, transparent); color: var(--accent-deep); box-shadow: inset 0 1px 0 rgba(255,255,255,.5), 0 10px 24px -14px color-mix(in srgb, var(--accent) 55%, transparent); -webkit-backdrop-filter: blur(12px) saturate(1.3); backdrop-filter: blur(12px) saturate(1.3); }
+.hero-icon--primary.is-live { border-color: var(--accent-deep); background: var(--accent); color: #fff; box-shadow: 0 6px 18px -8px color-mix(in srgb, var(--accent) 70%, transparent); -webkit-backdrop-filter: none; backdrop-filter: none; }
+.hero-icon--primary.is-live:hover, .hero-icon--primary.is-live:focus-visible { border-color: var(--accent-deep); background: var(--accent-deep); color: #fff; box-shadow: inset 0 1px 0 rgba(255,255,255,.4), 0 12px 26px -12px color-mix(in srgb, var(--accent) 70%, transparent); }
 .hero-content > small { margin-top: 12px; color: var(--ink-3); font-size: 9px; }
 .is-muted:not(.is-open) .glass-canvas,.is-error:not(.is-open) .glass-canvas { filter: grayscale(.78) saturate(.35); }
 .glass-panel { position: absolute; z-index: 5; overflow: visible; opacity: 0; visibility: hidden; color: var(--ink); }
@@ -699,9 +706,11 @@ defineExpose({ setLevels, open: openSurface, close: closeSurface })
 .dock-button:where(:not(:disabled)):hover svg,.dock-button:where(:not(:disabled)):focus-visible svg { background: linear-gradient(160deg,rgba(255,255,255,.36),rgba(255,255,255,0) 48%),color-mix(in srgb, var(--panel-solid) 55%, transparent); border-color: color-mix(in srgb, var(--accent) 40%, var(--line)); box-shadow: inset 0 1px 0 rgba(255,255,255,.6),inset 0 -8px 16px color-mix(in srgb, var(--accent) 10%, transparent),0 10px 24px -12px color-mix(in srgb, var(--accent) 55%, transparent); transform: translateY(-2px) scale(1.04); -webkit-backdrop-filter: blur(12px) saturate(1.35); backdrop-filter: blur(12px) saturate(1.35); }
 .dock-button.is-active { color: var(--accent-deep); }
 .dock-button.is-active svg { border-color: var(--accent-border); background: var(--accent-soft); }
-.dock-button--primary svg { width: 46px; height: 46px; margin-top: -3px; padding: 12px; border-color: var(--accent-deep); background: var(--accent); color: white; }
-.dock-button--primary:hover svg { background: var(--accent-deep); border-color: var(--accent-deep); box-shadow: inset 0 1px 0 rgba(255,255,255,.4),0 12px 26px -12px color-mix(in srgb, var(--accent) 70%, transparent); -webkit-backdrop-filter: none; backdrop-filter: none; }
-.dock-button--primary.is-muted svg { border-color: var(--ink-3); background: var(--ink-3); }
+.dock-button--primary svg { width: 46px; height: 46px; margin-top: -3px; padding: 12px; border-color: color-mix(in srgb, var(--panel-solid) 62%, var(--line)); background: color-mix(in srgb, var(--panel-solid) 38%, transparent); color: var(--ink-2); box-shadow: inset 0 1px 0 rgba(255,255,255,.34); -webkit-backdrop-filter: blur(10px) saturate(1.2); backdrop-filter: blur(10px) saturate(1.2); }
+.dock-button--primary:hover svg { border-color: color-mix(in srgb, var(--accent) 46%, var(--line)); background: color-mix(in srgb, var(--panel-solid) 62%, transparent); color: var(--accent-deep); box-shadow: inset 0 1px 0 rgba(255,255,255,.5),0 10px 24px -14px color-mix(in srgb, var(--accent) 55%, transparent); -webkit-backdrop-filter: blur(12px) saturate(1.3); backdrop-filter: blur(12px) saturate(1.3); }
+.dock-button--primary.is-live svg { border-color: var(--accent-deep); background: var(--accent); color: #fff; box-shadow: 0 6px 18px -8px color-mix(in srgb, var(--accent) 65%, transparent); -webkit-backdrop-filter: none; backdrop-filter: none; }
+.dock-button--primary.is-live:hover svg { border-color: var(--accent-deep); background: var(--accent-deep); box-shadow: inset 0 1px 0 rgba(255,255,255,.4),0 12px 26px -12px color-mix(in srgb, var(--accent) 70%, transparent); }
+.dock-button--primary.is-muted svg { border-color: var(--ink-3); background: var(--ink-3); color: #fff; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
 .dock-button--end { color: var(--danger); }
 .dock-button:disabled { opacity: .32; cursor: not-allowed; }
 .history-panel,.settings-panel { position: absolute; z-index: 8; border: 1px solid var(--line); border-radius: 16px; background: var(--panel-solid); box-shadow: var(--shadow-lg); transform-origin: center center; }

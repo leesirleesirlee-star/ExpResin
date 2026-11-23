@@ -138,7 +138,7 @@ onBeforeUnmount(() => {
       <!-- 2. 公告条 -->
       <p class="announce reveal" style="--d: 200ms">
         <span class="spark" aria-hidden="true">✦</span>
-        {{ $t('实验新建 · AI 成长报告 · Jarvis 智能对话 已上线') }}
+        {{ $t('Jarvis 语音全站可用 · 语音填表 · 语音跳页 已上线') }}
       </p>
 
       <!-- 3. 主标题 -->

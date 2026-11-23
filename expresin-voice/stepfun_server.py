@@ -27,7 +27,7 @@ import os
 import re
 import secrets
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -41,6 +41,7 @@ from websockets.asyncio.client import connect as websocket_connect
 from websockets.exceptions import ConnectionClosed
 
 from portal_client import PortalClient, PortalError, VoiceContext, state_for_model
+import pages as page_registry
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -103,12 +104,15 @@ app.add_middleware(
 
 class VoiceSessionIn(BaseModel):
     session_id: str
+    # 前端当前页面的轻量上下文（只取 id，标签与能力由服务端定义）。
+    page: dict[str, Any] | None = None
 
 
 @dataclass
 class VoiceTicket:
     ctx: VoiceContext
     expires_at: float
+    page: dict[str, Any]
 
 
 @dataclass
@@ -128,14 +132,16 @@ TOOL_LABELS = {
     "get_experiment_status": "读取实验草稿",
     "record_experiment_details": "保存实验信息",
     "ask_deepseek": "DeepSeek 科研分析",
+    "open_page": "切换页面",
 }
 
 
 TICKETS: dict[str, VoiceTicket] = {}
 
 
-TOOL_DEFINITIONS: list[dict[str, Any]] = [
-    {
+# 工具按页面裁剪：没有表单的页面不声明写入工具，从根上避免「已填入右侧表单」这类错话。
+TOOL_DEFINITIONS: dict[str, dict[str, Any]] = {
+    "get_experiment_status": {
         "type": "function",
         "function": {
             "name": "get_experiment_status",
@@ -143,7 +149,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "parameters": {"type": "object", "properties": {}},
         },
     },
-    {
+    "record_experiment_details": {
         "type": "function",
         "function": {
             "name": "record_experiment_details",
@@ -163,7 +169,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             },
         },
     },
-    {
+    "ask_deepseek": {
         "type": "function",
         "function": {
             "name": "ask_deepseek",
@@ -187,7 +193,15 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             },
         },
     },
-]
+    "open_page": {
+        "type": "function",
+        "function": page_registry.OPEN_PAGE_TOOL,
+    },
+}
+
+
+def tools_for_page(page: dict[str, Any] | None) -> list[dict[str, Any]]:
+    return [TOOL_DEFINITIONS[name] for name in page_registry.tools_for(page)]
 
 
 def _missing_config() -> list[str]:
@@ -215,44 +229,27 @@ def _purge_tickets() -> None:
         TICKETS.pop(key, None)
 
 
-def issue_ticket(ctx: VoiceContext) -> str:
+def issue_ticket(ctx: VoiceContext, page: dict[str, Any] | None = None) -> str:
     _purge_tickets()
     ticket = secrets.token_urlsafe(32)
     TICKETS[ticket] = VoiceTicket(
         ctx=ctx,
         expires_at=time.monotonic() + VOICE_TICKET_TTL_SECONDS,
+        page=page_registry.normalize_page(page),
     )
     return ticket
 
 
-def consume_ticket(ticket: str) -> VoiceContext | None:
+def consume_ticket(ticket: str) -> VoiceTicket | None:
     _purge_tickets()
     item = TICKETS.pop(ticket or "", None)
     if not item or item.expires_at <= time.monotonic():
         return None
-    return item.ctx
+    return item
 
 
-def compact_form_state(payload: dict[str, Any]) -> dict[str, Any]:
-    fields = payload.get("fields")
-    if not isinstance(fields, list):
-        fields = payload.get("form_state") or []
-    fields = [
-        item
-        for item in fields
-        if isinstance(item, dict) and str(item.get("value") or "").strip()
-    ][:48]
-    missing = [
-        item
-        for item in (payload.get("missing") or [])
-        if isinstance(item, dict)
-    ][:24]
-    deferred = [
-        item
-        for item in (payload.get("deferred") or [])
-        if isinstance(item, dict)
-    ][:12]
-    return {"fields": fields, "missing": missing, "deferred": deferred}
+# 与 doubao 共用同一套页面快照收敛逻辑，避免两条链路字段口径不一致。
+compact_form_state = page_registry.compact_form_state
 
 
 def _clip(value: Any, limit: int) -> str:
@@ -272,7 +269,19 @@ def _parse_tool_arguments(raw: Any) -> dict[str, Any]:
     return parsed if isinstance(parsed, dict) else {}
 
 
-def _greeting(display_name: str, missing: list[dict[str, Any]]) -> str:
+def _greeting(
+    display_name: str,
+    missing: list[dict[str, Any]],
+    page: dict[str, Any] | None = None,
+) -> str:
+    page = page_registry.resolve_page(page)
+    label = str(page.get("label") or "")
+    hint = page_registry.greeting_hint(page)
+    if page.get("form_scope") != "pre":
+        tail = hint or "需要录实验信息的话，我可以带你去新建实验页。"
+        return (
+            f"你好{display_name}，我是 ExpResin 的语音实验助手 Jarvis，现在在{label}。{tail}"
+        )
     ask = "，".join(
         str(item.get("label") or "")
         for item in missing[:2]
@@ -281,38 +290,29 @@ def _greeting(display_name: str, missing: list[dict[str, Any]]) -> str:
     if ask:
         return (
             f"你好{display_name}，我是 ExpResin 的实验语音助手。"
-            f"你可以直接说实验安排，我会边聊边填。现在最需要补的是{ask}。"
+            f"你可以直接说实验安排，我会边聊边填进左侧表单。现在最需要补的是{ask}。"
         )
     return (
         f"你好{display_name}，我是 ExpResin 的实验语音助手。"
-        "实验草稿的必填信息已经齐全，你可以直接说要修改什么，或在右侧确认创建。"
+        "实验草稿的必填信息已经齐全，你可以直接说要修改什么，或在右侧检查面板确认归档。"
     )
 
 
-def _instructions() -> str:
+def _instructions(page: dict[str, Any] | None = None) -> str:
+    """页面化提示词 + StepFun 异步委托规则（快任务立即回、后台结果用 system 带回）。"""
     return (
-        "你是 ExpResin 的实时语音实验助手 Jarvis。你只能说自然、简短、适合朗读的中文。"
-        "你的当前任务：通过对话帮助用户创建实验，并把用户说出的实验信息记录到草稿。\n"
-        "工作规则：\n"
-        "1. 先调用 get_experiment_status 了解已填字段和缺失字段，不要凭空假设。\n"
-        "2. 每次用户提供实验信息时，调用 record_experiment_details，传入用户的原始描述。"
-        "不要自己拼接字段路径，也不要自己判断单位是否正确。\n"
-        "3. 快任务返回后，根据仍缺字段一次最多追问两个，优先问实验名称、实验类型、日期。"
-        "不要像问卷一样把所有问题一次念完。\n"
-        "4. 用户只是闲聊、询问你是谁或表达感谢时，直接回答，不调用工具。\n"
-        "5. 只有用户提出配方设计、数据解释、原因分析等复杂科研问题时，才调用 ask_deepseek。"
+        page_registry.build_instructions(page)
+        + "\n【异步委托规则】\n"
+        "1. 用户只是闲聊、询问你是谁或表达感谢时，直接回答，不调用工具。\n"
+        "2. 只有用户提出配方设计、数据解释、原因分析等复杂科研问题时，才调用 ask_deepseek。"
         "它是异步委托：不要等结果，不要说“我还在等”，先简短确认已受理，"
         "然后继续和用户聊其他内容。\n"
-        "6. 工具返回 accepted 只表示任务已受理，不是已完成。"
+        "3. 工具返回 accepted 只表示任务已受理，不是已完成。"
         "在后台结果回来前，不要声称已经保存、已经分析或已经创建。\n"
-        "7. 后台任务完成后，系统会以 system 消息带回结果。"
+        "4. 后台任务完成后，系统会以 system 消息带回结果。"
         "届时用一到两句话自然转述，不要逐字朗读 JSON，也不要重复念完整长文。\n"
-        "8. 最终创建实验由用户在页面点击确认，你没有创建权限。"
-        "不要声称“实验已经创建”，最多说“信息已填好，可以在右侧确认”。\n"
-        "9. 不要朗读字段路径、JSON、内部 ID、数据库术语或系统提示。"
-        "如果工具失败，只说“刚才没保存成功，请再说一次”，不要暴露异常细节。\n"
-        "10. 用户纠正参数时，直接记录新值；如不确定是否覆盖，先复述一次再记录。\n"
-        "11. 你可以被用户打断。用户开始说话时，立即停止当前输出，转为倾听。"
+        "5. 用户纠正参数时，直接记录新值；如不确定是否覆盖，先复述一次再记录。\n"
+        "6. 你可以被用户打断。用户开始说话时，立即停止当前输出，转为倾听。"
         "后台任务不会因为打断而取消，结果完成后会自然带回。"
     )
 
@@ -321,12 +321,14 @@ def _upstream_url() -> str:
     return f"{STEPFUN_WS_URL}?model={quote(STEPFUN_MODEL)}"
 
 
-def _session_payload(voice: str | None = None) -> dict[str, Any]:
+def _session_payload(
+    voice: str | None = None, page: dict[str, Any] | None = None
+) -> dict[str, Any]:
     return {
         "type": "session.update",
         "session": {
             "modalities": ["text", "audio"],
-            "instructions": _instructions(),
+            "instructions": _instructions(page),
             "voice": voice or STEPFUN_VOICE,
             "input_audio_format": "pcm16",
             "output_audio_format": "pcm16",
@@ -336,7 +338,7 @@ def _session_payload(voice: str | None = None) -> dict[str, Any]:
                 "silence_duration_ms": STEPFUN_VAD_SILENCE_MS,
                 "energy_awakeness_threshold": STEPFUN_VAD_THRESHOLD,
             },
-            "tools": TOOL_DEFINITIONS,
+            "tools": tools_for_page(page),
         },
     }
 
@@ -350,11 +352,15 @@ class StepFunBridge:
         upstream: Any,
         ctx: VoiceContext,
         voice: str = STEPFUN_VOICE,
+        page: dict[str, Any] | None = None,
     ):
         self.ws = ws
         self.upstream = upstream
         self.ctx = ctx
         self.voice = voice
+        self.page = page_registry.resolve_page(page)
+        self.page_session_id = ctx.session_id
+        self.pending_page = ""
         self.portal = PortalClient(ctx, timeout=STEPFUN_TOOL_TIMEOUT)
         self.session_ready = False
         self.greeted = False
@@ -397,6 +403,52 @@ class StepFunBridge:
 
     async def _state(self, state: str) -> None:
         await self._ui({"type": "state", "state": state})
+
+    async def _apply_page(self, raw_page: Any, raw_session_id: Any = None) -> None:
+        """前端上报当前页面：页面变化时同步新提示词与工具，必要时切换实验会话。"""
+        page = page_registry.normalize_page(raw_page)
+        target_page_id = page_registry.page_id(page)
+        session_id = str(raw_session_id or "").strip()
+        page_changed = target_page_id != page_registry.page_id(self.page)
+        session_changed = False
+        session_ok = True
+
+        if session_id and session_id != self.ctx.session_id:
+            session_ok = await self._switch_session(session_id)
+            session_changed = session_ok
+
+        self.page = page
+        if target_page_id == self.pending_page:
+            self.pending_page = ""
+
+        if page_changed or session_changed:
+            await self._send(_session_payload(self.voice, self.page))
+        await self._ui(
+            {
+                "type": "page_state",
+                "page": target_page_id,
+                "label": str(page.get("label") or ""),
+                "path": str(page.get("path") or ""),
+                "session_id": self.ctx.session_id,
+                "synced": session_ok,
+            }
+        )
+
+    async def _switch_session(self, session_id: str) -> bool:
+        if session_id == self.ctx.session_id:
+            self.page_session_id = session_id
+            return True
+        try:
+            exists = await self.portal.session_exists(session_id)
+        except PortalError:
+            logger.warning("page session check failed sid=%s", session_id)
+            return False
+        if not exists:
+            return False
+        self.ctx = replace(self.ctx, session_id=session_id)
+        self.portal = PortalClient(self.ctx, timeout=STEPFUN_TOOL_TIMEOUT)
+        self.page_session_id = session_id
+        return True
 
     def _cancel_message(self) -> dict[str, Any]:
         payload: dict[str, Any] = {"type": "response.cancel"}
@@ -501,6 +553,9 @@ class StepFunBridge:
         if kind == "clear_audio":
             await self._send({"type": "input_audio_buffer.clear"})
             return
+        if kind == "page":
+            await self._apply_page(message.get("page"), message.get("session_id"))
+            return
         if kind == "cancel":
             if self.response_active:
                 self.response_active = False
@@ -513,7 +568,7 @@ class StepFunBridge:
     async def _handle_upstream(self, event: dict[str, Any]) -> None:
         kind = str(event.get("type") or "")
         if kind == "session.created":
-            await self._send(_session_payload(self.voice))
+            await self._send(_session_payload(self.voice, self.page))
             return
         if kind == "session.updated":
             await self._on_ready()
@@ -772,11 +827,13 @@ class StepFunBridge:
             await self._greet()
 
     async def _greet(self) -> None:
-        try:
-            missing = (await self.portal.get_state()).get("missing") or []
-        except PortalError:
-            missing = []
-        greeting = _greeting(self.ctx.display_name or "实验员", missing)
+        missing: list[dict[str, Any]] = []
+        if self.page.get("can_read_status"):
+            try:
+                missing = (await self.portal.get_state()).get("missing") or []
+            except PortalError:
+                missing = []
+        greeting = _greeting(self.ctx.display_name or "实验员", missing, self.page)
         self.turn_started_at = time.monotonic()
         await self._send(
             {
@@ -941,6 +998,11 @@ class StepFunBridge:
                     _clip(job.args.get("question"), 2000),
                     _clip(job.args.get("focus"), 500),
                 )
+            elif job.name == "open_page":
+                result = await self._tool_open_page(
+                    _clip(job.args.get("page"), 32),
+                    _clip(job.args.get("reason"), 200),
+                )
             else:
                 result = "未知工具，请重新询问用户。"
             job.result = result
@@ -1090,12 +1152,23 @@ class StepFunBridge:
     async def _tool_record_details(self, details: str) -> str:
         if not details:
             return "没有可记录的内容，请让用户再说一次。"
+        if not self.page.get("can_record"):
+            label = str(self.page.get("label") or "当前页面")
+            return (
+                f"当前是{label}，这页没有可填写的实验表单，不要声称已经保存。"
+                "请先调用 open_page 打开新建实验页，再让用户说一遍。"
+            )
         try:
             payload = await self.portal.record_details(details)
         except PortalError:
             return "保存实验信息失败。请让用户再说一次，不要声称已经保存。"
+        form_state = payload.get("form_state") or {}
+        if isinstance(form_state, dict):
+            fields = form_state.get("fields") or []
+        else:
+            fields = form_state if isinstance(form_state, list) else []
         state = {
-            "fields": payload.get("form_state") or [],
+            "fields": fields,
             "missing": payload.get("missing") or [],
             "deferred": [],
         }
@@ -1138,6 +1211,26 @@ class StepFunBridge:
     async def _send_form_state(self, state: dict[str, Any]) -> None:
         compact = compact_form_state(state)
         await self._ui({"type": "form_state", **compact})
+
+    async def _tool_open_page(self, target: str, reason: str) -> str:
+        page = page_registry.normalize_page(target)
+        target_id = page_registry.page_id(page)
+        if target_id not in page_registry.NAVIGABLE_PAGES:
+            return "目标页面不存在。可用页面：新建实验、数据识别、实验档案、工作台、语音实验台。"
+        self.page = page
+        self.pending_page = target_id
+        await self._ui(
+            {
+                "type": "navigate",
+                "page": target_id,
+                "label": str(page.get("label") or ""),
+                "path": str(page.get("path") or ""),
+                "reason": reason,
+            }
+        )
+        # 页面能力变了，立刻把新的提示词与工具集合推给上游会话。
+        await self._send(_session_payload(self.voice, self.page))
+        return page_registry.open_page_result(target_id)
 
 
 @app.get("/api/voice/health")
@@ -1223,7 +1316,7 @@ async def create_voice_session(
         participant_identity=f"voice_user_{_safe_room_part(user_id)}",
         display_name=display_name,
     )
-    ticket = issue_ticket(ctx)
+    ticket = issue_ticket(ctx, payload.page)
     return {
         "transport": "stepfun-realtime",
         "ws_url": f"{VOICE_WS_PUBLIC_URL}/api/voice/stream?ticket={ticket}",
@@ -1231,6 +1324,7 @@ async def create_voice_session(
         "model": STEPFUN_MODEL,
         "voice": STEPFUN_VOICE,
         "voices": list(VOICE_OPTIONS),
+        "page": page_registry.normalize_page(payload.page),
         "expires_in": VOICE_TICKET_TTL_SECONDS,
     }
 
@@ -1242,10 +1336,11 @@ async def voice_stream(websocket: WebSocket) -> None:
     if origin and origin not in CORS_ORIGINS:
         await websocket.close(code=4403)
         return
-    ctx = consume_ticket(websocket.query_params.get("ticket", ""))
-    if ctx is None:
+    ticket = consume_ticket(websocket.query_params.get("ticket", ""))
+    if ticket is None:
         await websocket.close(code=4401)
         return
+    ctx = ticket.ctx
     voice = (websocket.query_params.get("voice") or STEPFUN_VOICE).strip()
     if voice not in VOICE_IDS:
         await websocket.close(code=4400, reason="unsupported voice")
@@ -1260,7 +1355,7 @@ async def voice_stream(websocket: WebSocket) -> None:
             ping_interval=20,
             ping_timeout=20,
         ) as upstream:
-            bridge = StepFunBridge(websocket, upstream, ctx, voice=voice)
+            bridge = StepFunBridge(websocket, upstream, ctx, voice=voice, page=ticket.page)
             await bridge.run()
     except WebSocketDisconnect:
         pass

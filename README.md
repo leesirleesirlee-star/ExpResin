@@ -17,7 +17,7 @@ stay on the machine that produced them (see
 | `expresin-pipeline/config/templates/` | Per-experiment-type metadata/fill JSON configs: batch, column and four electrochemical variants (single-cell, two-chamber, three-chamber, bipolar) |
 | `expresin-pipeline/config/record_templates/` | Record-table layouts; electrochemical variants use one block per chamber × ion with a row-level initial-concentration column |
 | `expresin-portal/` | Vue 3 + Vite frontend workbench: welcome/sign-in, full-height hover navigation, modular personal workspace, AI growth reports, experiment setup, recognition review, archive, admin console, API docs, and the Jarvis glass-orb voice console |
-| `expresin-voice/` | StepAudio realtime voice gateway (port 8010): ticket-authenticated WebSocket bridge, server VAD, ASR/TTS streaming and ExpResin tool calls; keeps provider keys server-side |
+| `expresin-voice/` | Doubao Seeduplex realtime voice gateway (port 8010): ticket-authenticated WebSocket bridge, server VAD, ASR/TTS streaming, page-aware instructions and ExpResin tool calls (form fill, page navigation); keeps provider keys server-side |
 | `docs/` | Living documents, organized by purpose: |
 | `docs/product/` | Product scope and planning: `ExpResin-PRD.md`, `ExpResin-Project-Roadmap-v2.0.md` |
 | `docs/design/` | UI design: `ExpResin-UI-Design-Spec-v1.0.md`, `ExpResin-UI-Upgrade-Plan-v2.0.md`, `design-changelog.md` |
@@ -102,12 +102,34 @@ directories are needed to build or start the stack.
   orb that reacts to live microphone and playback levels, with centred live
   captions, a growing composer, voice/colour settings and a JARVIS status capsule.
   The browser exchanges its login token for a one-time ticket from
-  `expresin-voice`, so the StepFun key never reaches the client. A draggable
+  `expresin-voice`, so the Doubao key never reaches the client. A draggable
   floating orb is available on `/`, `/setup`, `/recognize` and `/archive`; hover
   reveals mic and exit actions, a long press closes it, a long press on any page
   area summons it at the pointer, and it morphs into a compact composer. When the
   voice bridge is offline, submissions fall back to the portal chat and the reply
   is spoken locally.
+- **Page-aware voice agent**: every page registers a compact profile (what it can
+  do, its form fields, its own nudge text) and the bridge injects that profile
+  plus a trimmed tool set into each session. On `/setup` the assistant fills the
+  left-hand form while it speaks — "把交换容量改成 3.2 mmol/g" lands in the form and
+  in the shared draft, not in chat. On `/jarvis` it says it may only keep a draft
+  there and offers to open the setup page instead, deep-linking with
+  `?session=<id>` so the same experiment stays loaded. Unlisted pages fall back to
+  a generic profile that refuses to invent page facts.
+- **Voice that survives navigation**: the realtime session is a module-level
+  singleton, so moving between `/setup`, `/recognize`, `/jarvis` and the archive
+  page keeps the microphone and transcript alive; the floating orb re-attaches to
+  the live session instead of dialling a second one, and the Jarvis page restores
+  the transcript when you return. Opening a different experiment closes the old
+  session and reconnects against the new one.
+- **Matching "thinking" feedback**: the floating orb and the full-screen stage
+  share one glass state machine, so a thinking turn shows the same orbiting dot
+  ring, scale and composer placeholder on both.
+- **Resilient upstream dialing**: the Volcengine hostname rotates across a dozen
+  addresses and a few of them black-hole the TCP handshake. The bridge probes the
+  candidates in parallel, pins the TCP target to a reachable IP (Host header and
+  TLS SNI stay on the domain) and surfaces connection failures to the user as a
+  toast instead of a silent no-op.
 - **Portal UI**: warm, token-driven design system
   (`expresin-portal/src/styles/tokens.css`). The four primary destinations live in
   a full-height left navigation drawer opened from the ExpResin brand; it overlays
@@ -165,17 +187,20 @@ or CSV. The chart reports breakthrough and saturation points per analyte group.
 
 ### Voice gateway (port 8010, optional)
 
-The Jarvis orb needs the StepAudio bridge. Add `STEPFUN_API_KEY` to the
+The Jarvis orb talks to the Doubao Seeduplex bridge. Add `DOUBAO_API_KEY` to the
 repository-root `.env` first — the key stays server-side and is never exposed to
 the browser.
 
 ```bash
-.\expresin-voice\.venv\Scripts\python.exe -m uvicorn stepfun_server:app --app-dir expresin-voice --host 127.0.0.1 --port 8010
+cd expresin-voice
+.\.venv\Scripts\python.exe doubao_server.py
 ```
 
 Without a key, `GET /api/voice/status` reports `configured:false`; the orb still
 renders but cannot open a live session. Set `VITE_VOICE_API_BASE` in the portal
-to override the default `http://127.0.0.1:8010`.
+to override the default `http://127.0.0.1:8010`. The legacy `stepfun_server.py`
+bridge is kept for rollback only: the portal speaks the same small JSON protocol,
+so either bridge can serve port 8010.
 
 ## API Overview
 

@@ -108,8 +108,8 @@ export const en = {
   '标题': 'Title',
 
   // Welcome and auth
-  '实验新建 · AI 成长报告 · Jarvis 智能对话 已上线':
-    'New Experiment · AI Growth Report · Jarvis Chat now live',
+  'Jarvis 语音全站可用 · 语音填表 · 语音跳页 已上线':
+    'Jarvis voice everywhere · voice form filling · page jumps now live',
   '让实验数据 自己归档': 'Let data archive itself',
   '对话录入 · 智能识别 · 规范归档 · 模板导出':
     'Chat entry · Smart recognition · Structured archive · Template export',
@@ -337,8 +337,8 @@ export const en = {
     'Changes are batch-saved after a short delay and flushed before archiving.',
   '例：120 mg A600 树脂 + 50 mL 溶液做 SO4 吸附':
     'e.g. 120 mg A600 resin + 50 mL solution for SO4 adsorption',
-  '支持中文自然语言。Jarvis 只负责记录与校验，不做科学推理。':
-    'Natural language is supported. Jarvis records and validates only; it does not make scientific inferences.',
+  '支持中文自然语言，也可以点右下角语音球直接说，两条路径都会填进左侧表单。Jarvis 只负责记录与校验，不做科学推理。':
+    'Type in natural language, or use the floating voice ball. Both paths fill the form panel on the left. Jarvis records and validates only; it does not make scientific inferences.',
   '上传后系统会反向解析并填充映射；低置信度的列会在右侧列出，可在那里确认、改判或忽略。':
     'After upload, recognized mappings are filled automatically. Low-confidence columns appear on the right for confirmation, reassignment, or dismissal.',
   '个分区 ·': 'sections ·',
