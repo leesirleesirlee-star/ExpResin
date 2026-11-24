@@ -57,6 +57,13 @@ DOUBAO_OUTPUT_RATE = 24000
 DOUBAO_FRAME_BYTES = 640
 VOICE_TICKET_TTL_SECONDS = max(30, int(os.getenv("VOICE_TICKET_TTL_SECONDS", "120")))
 DOUBAO_TOOL_TIMEOUT = max(20, int(os.getenv("DOUBAO_TOOL_TIMEOUT", "90")))
+# 豆包只能在"听到声音"时触发回答，键盘输入必须自己走一轮带工具的对话，
+# 否则打字就没有页面意识（会说"我不是页面操作工具"）。
+DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY", "").strip()
+DEEPSEEK_BASE_URL = os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1").rstrip("/")
+DEEPSEEK_TEXT_MODEL = (
+    os.getenv("DEEPSEEK_MODEL_FLASH") or os.getenv("DEEPSEEK_MODEL_PRO") or "deepseek-chat"
+).strip()
 VOICE_WS_PUBLIC_URL = os.getenv("VOICE_WS_PUBLIC_URL", "ws://127.0.0.1:8010").rstrip("/")
 # 上游域名会轮询解析到十几个地址，其中少数会丢 SYN。asyncio 会按顺序逐个
 # 连接并共用同一个 open_timeout，排在坏地址上就会整体超时（表现为"点了没反应"）。
@@ -216,6 +223,15 @@ TOOL_DEFINITIONS: dict[str, dict[str, Any]] = {
 
 def tools_for_page(page: dict[str, Any] | None) -> list[dict[str, Any]]:
     return [TOOL_DEFINITIONS[name] for name in page_registry.tools_for(page)]
+
+
+def _openai_tool_specs(page: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """豆包的扁平工具声明转成 OpenAI/DeepSeek 的 function 结构。"""
+    specs: list[dict[str, Any]] = []
+    for tool in tools_for_page(page):
+        spec = {key: value for key, value in tool.items() if key != "type"}
+        specs.append({"type": "function", "function": spec})
+    return specs
 
 
 def _instructions(page: dict[str, Any] | None = None) -> str:
@@ -507,8 +523,12 @@ class DoubaoBridge:
     async def _answer_text_turn(self, text: str) -> None:
         payload: dict[str, Any] = {}
         try:
-            payload = await self.portal.reason(text)
-            answer = _clip(payload.get("answer"), 4000)
+            if DEEPSEEK_API_KEY:
+                answer = await self._text_tool_loop(text)
+                payload = {"model": DEEPSEEK_TEXT_MODEL}
+            else:
+                payload = await self.portal.reason(text)
+                answer = _clip(payload.get("answer"), 4000)
             if not answer:
                 answer = "这个问题我暂时没有拿到可用的结论，可以换个问法再说一次。"
         except PortalError:
@@ -551,6 +571,74 @@ class DoubaoBridge:
             }
         )
         await self._speak_text(answer)
+
+    async def _chat_once(
+        self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "model": DEEPSEEK_TEXT_MODEL,
+            "messages": messages,
+            "temperature": 0.3,
+            "max_tokens": 700,
+        }
+        if tools:
+            payload["tools"] = tools
+            payload["tool_choice"] = "auto"
+        async with httpx.AsyncClient(timeout=45.0) as http:
+            response = await http.post(
+                f"{DEEPSEEK_BASE_URL}/chat/completions",
+                headers={"Authorization": f"Bearer {DEEPSEEK_API_KEY}"},
+                json=payload,
+            )
+            response.raise_for_status()
+            data = response.json()
+        return data if isinstance(data, dict) else {}
+
+    async def _text_tool_loop(self, text: str) -> str:
+        """键盘输入同样带着页面画像和工具走，行为和说话保持一致。"""
+        system = (
+            _instructions(self.page)
+            + "\n【键盘输入】用户正在打字，不是说话：回答控制在三句以内，不要用列表。"
+            "需要跳页或写表单时必须调用工具；不要说自己是纯文本模型或无法操作页面。"
+        )
+        messages: list[dict[str, Any]] = [
+            {"role": "system", "content": system},
+            {"role": "user", "content": text},
+        ]
+        answer = ""
+        for _ in range(4):
+            data = await self._chat_once(messages, _openai_tool_specs(self.page))
+            choice = (data.get("choices") or [{}])[0] or {}
+            message = choice.get("message") or {}
+            calls = message.get("tool_calls") or []
+            if not calls:
+                answer = str(message.get("content") or "").strip()
+                break
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": str(message.get("content") or ""),
+                    "tool_calls": calls,
+                }
+            )
+            for index, call in enumerate(calls):
+                function = call.get("function") or {}
+                name = str(function.get("name") or "").strip()
+                raw_args = function.get("arguments") or "{}"
+                try:
+                    args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
+                except (TypeError, ValueError):
+                    args = {}
+                call_id = str(call.get("id") or f"text_call_{index}")
+                _, _, output = await self._execute_tool(
+                    call_id, name, args if isinstance(args, dict) else {}
+                )
+                messages.append({"role": "tool", "tool_call_id": call_id, "content": output})
+        if not answer:
+            data = await self._chat_once(messages, [])
+            choice = (data.get("choices") or [{}])[0] or {}
+            answer = str((choice.get("message") or {}).get("content") or "").strip()
+        return answer
 
     async def _speak_text(self, text: str) -> None:
         if not text:

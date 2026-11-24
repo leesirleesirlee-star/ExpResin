@@ -112,6 +112,22 @@ Host 头与 TLS SNI 仍然是原域名，因此鉴权与证书不受影响。连
 所有页面都有 `ask_deepseek` 与 `open_page`。最终创建实验仍必须由用户在页面
 点击确认，语音模型没有 `confirm` 工具。
 
+## 键盘输入
+
+豆包全双工只在「听到声音」时触发回答：往上行发送 `response.create` 这类文本
+触发事件，上游会直接返回 `4500000 Bad Request`（`unknown event name`，已实测）。
+所以小语音球输入框里的打字提问由桥自己跑一轮对话：
+
+1. 用同一个页面画像（`pages.build_instructions`）与同一份按页裁剪的工具清单；
+2. 调用 DeepSeek（`.env` 的 `DEEPSEEK_BASE_URL`、`DEEPSEEK_MODEL_FLASH`，
+   缺失时退回 `DEEPSEEK_MODEL_PRO`），工具声明从豆包的扁平结构转成 OpenAI 结构；
+3. 模型要工具就执行 `_execute_tool`（与语音完全同一套），最多 4 轮，
+   跳页同样会推出 `navigate` 事件并刷新上游 `session.update`；
+4. 最终答复控制在三句以内，走字幕 `caption`、注入语音上下文，并由豆包 TTS 朗读。
+
+没有 `DEEPSEEK_API_KEY` 时退回 `/portal/assistant/sessions/{id}/reason`：
+打字仍能回答，但没有页面工具，也就不能跳页或写表单。
+
 ## 延迟
 
 桥会在每轮第一段模型音频到达时计算：
