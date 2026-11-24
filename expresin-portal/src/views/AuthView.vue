@@ -76,7 +76,9 @@ function onFormEnter(enterEl) {
 }
 
 function goHome() {
-  router.push(redirect.value || { name: 'home' })
+  // 登录 / 注册成功后的落地页：语音助手（Jarvis）是工作台的第一入口。
+  // 带 ?redirect= 时仍回到用户原本想访问的页面。
+  router.push(redirect.value || { name: 'jarvis' })
 }
 
 function afterAuth(user) {

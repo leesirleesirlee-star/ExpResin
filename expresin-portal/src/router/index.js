@@ -172,8 +172,8 @@ router.beforeEach((to, from) => {
   /* 鉴权守卫（auth_v1）。main.js 在挂载前 await initAuth()，
      此处读取的登录态必是已校验后的结果。 */
   if (to.meta.public) {
-    // 已登录用户回到欢迎页没有意义，直接进工作台。
-    if (to.name === 'welcome' && isLoggedIn.value) return { name: 'home' }
+    // 已登录用户回到欢迎页没有意义，直接进语音台。
+    if (to.name === 'welcome' && isLoggedIn.value) return { name: 'jarvis' }
     return true
   }
   if (!isLoggedIn.value) {
