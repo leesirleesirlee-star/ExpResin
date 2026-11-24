@@ -9,10 +9,17 @@ import {
   getClient as getVoiceClient,
   isLive as isVoiceLive,
   open as openVoice,
+  reconnect as reconnectVoice,
+  sendText as sendVoiceText,
   startMic as startVoiceMic,
   stopMic as stopVoiceMic,
   voiceRuntime,
 } from '../../data/voiceRuntime.js'
+import {
+  setVoicePreference,
+  voiceLabel,
+  voicePrefs,
+} from '../../data/voicePrefs.js'
 import { PAGE_CATALOG, syncRoutePage, voicePage, voicePagePayload } from '../../data/voicePages.js'
 import { useTheme } from '../../composables/useTheme.js'
 import { useI18n } from '../../composables/useI18n.js'
@@ -31,12 +38,21 @@ const ORB_SIZE = 72
 const PANEL_HEIGHT = 54
 const EDGE = 16
 const POS_KEY = 'expresin.orb.pos'
+/* 字幕面板：与输入条同宽，尽量矮，靠内容自然撑开。 */
+const DIALOG_GAP = 10
+const DIALOG_MIN_HEIGHT = 132
+const DIALOG_MAX_HEIGHT = 224
+const SHIFT_BASE = 56
+const SHIFT_MAX = 200
+const DIALOG_MAX_TURNS = 12
+const DIALOG_REPLY_TIMEOUT = 20000
 
 const rootRef = ref(null)
 const canvasRef = ref(null)
 const orbButtonRef = ref(null)
 const composerRef = ref(null)
 const inputRef = ref(null)
+const dialogLogRef = ref(null)
 
 const hidden = ref(false)
 const open = ref(false)
@@ -51,6 +67,15 @@ const micBusy = ref(false)
 const voiceState = ref('idle')
 const hovered = ref(false)
 const actionsHovered = ref(false)
+const voicePanelOpen = ref(false)
+const voiceBusy = ref(false)
+/* 打字提问后的字幕：只记录本次输入产生的对话，关闭后仍保留，便于接着追问。 */
+const dialogOpen = ref(false)
+const dialogTurns = ref([])
+const dialogBelow = ref(false)
+const composerShift = ref(0)
+const viewportTick = ref(0)
+let dialogSeq = 0
 
 const showActions = computed(
   () => !hidden.value && !open.value && !showClose.value && (hovered.value || actionsHovered.value),
@@ -67,10 +92,60 @@ const actionsBox = computed(() => {
     ),
     micLeft: clamp(pos.value.x - size - gap, 8, Math.max(8, window.innerWidth - size - 8)),
     exitLeft: clamp(pos.value.x + ORB_SIZE + gap, 8, Math.max(8, window.innerWidth - size - 8)),
+    /* 「声音」放在球正上方：左右两个钮已经占满横向空间，上方居中不会和它们打架。 */
+    voiceLeft: clamp(
+      pos.value.x + (ORB_SIZE - size) / 2,
+      8,
+      Math.max(8, window.innerWidth - size - 8),
+    ),
+    voiceTop: clamp(pos.value.y - size - gap, 8, Math.max(8, window.innerHeight - size - 8)),
   }
 })
 
+/* 音色面板：优先向上展开，顶部放不下时翻到球下方。 */
+const voicePanelBox = computed(() => {
+  const width = 188
+  const height = 42 + voicePrefs.voices.length * 34
+  const left = clamp(
+    pos.value.x + ORB_SIZE / 2 - width / 2,
+    10,
+    Math.max(10, window.innerWidth - width - 10),
+  )
+  /* 面板展开在「声音」按钮之上，避免盖住按钮本身。 */
+  const above = pos.value.y - 44 - height - 10
+  const top =
+    above >= 10
+      ? above
+      : clamp(
+          pos.value.y + ORB_SIZE + 16,
+          10,
+          Math.max(10, window.innerHeight - height - 10),
+        )
+  return { left, top, width }
+})
+
 let actionHideTimer = 0
+
+/* 字幕面板：默认贴在输入条上沿向上长；上方空间不足时翻到输入条下方。 */
+const dialogBox = computed(() => {
+  const top = dialogBelow.value
+    ? composerBox.value.top + PANEL_HEIGHT + DIALOG_GAP
+    : composerBox.value.top + composerShift.value - DIALOG_GAP
+  return { left: composerBox.value.left, top, width: composerBox.value.width }
+})
+
+const dialogThinking = computed(() =>
+  dialogTurns.value.some((turn) => turn.role === 'assistant' && turn.streaming && !turn.text),
+)
+
+/* 面板高度同时受视口剩余空间约束：内容再多也不会顶出屏幕。 */
+const dialogMaxHeight = computed(() => {
+  void viewportTick.value
+  const room = dialogBelow.value
+    ? window.innerHeight - dialogBox.value.top - EDGE
+    : dialogBox.value.top - EDGE
+  return Math.max(96, Math.min(DIALOG_MAX_HEIGHT, room))
+})
 
 const closeBox = computed(() => ({
   left: clamp(pos.value.x + ORB_SIZE / 2 - 19, 8, Math.max(8, window.innerWidth - 46)),
@@ -206,7 +281,11 @@ function onOrbClick() {
     suppressClick = false
     return
   }
-  if (open.value) return
+  if (open.value) {
+    closeAll()
+    return
+  }
+  closeVoicePanel()
   originRect = orbButtonRef.value?.getBoundingClientRect() || null
   openComposer()
 }
@@ -271,6 +350,10 @@ async function openComposer() {
   showClose.value = false
   hovered.value = false
   actionsHovered.value = false
+  dialogOpen.value = false
+  dialogTurns.value = []
+  dialogBelow.value = false
+  composerShift.value = 0
   composerBox.value = computeComposerBox()
   open.value = true
   await nextTick()
@@ -283,8 +366,11 @@ async function openComposer() {
   const dy = from.top + from.height / 2 - (to.top + to.height / 2)
   const sx = Math.max(0.04, from.width / to.width)
   const sy = Math.max(0.04, from.height / to.height)
-  composerAnimation?.cancel()
-  composerAnimation = panel.animate(
+  /* 先摘掉引用再 cancel：旧动画的 oncancel 会走 finish()，会把刚打开的输入条关掉。 */
+  const stale = composerAnimation
+  composerAnimation = null
+  stale?.cancel()
+  const anim = panel.animate(
     [
       { transform: `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})`, borderRadius: '999px', opacity: 0 },
       {
@@ -297,29 +383,154 @@ async function openComposer() {
     ],
     { duration: 430, easing: 'cubic-bezier(.22,.9,.24,1)', fill: 'both' },
   )
+  composerAnimation = anim
+  /* 进场动画的终点与 translateY(0) 等价，必须主动 cancel：
+     fill:both 会一直压住 transform，字幕展开时输入条就移不动了。 */
+  anim.onfinish = () => {
+    if (composerAnimation !== anim) return
+    anim.cancel()
+    composerAnimation = null
+  }
   inputRef.value?.focus({ preventScroll: true })
+}
+
+/* 字幕展开时输入条下移让位；下移量以「够不够放面板」为准，并保证不出屏。 */
+function computeComposerShift() {
+  const top = composerBox.value.top
+  const maxShift = Math.max(0, window.innerHeight - EDGE - PANEL_HEIGHT - top)
+  const wanted = Math.max(SHIFT_BASE, DIALOG_MIN_HEIGHT + DIALOG_GAP + EDGE - top)
+  return Math.round(clamp(wanted, 0, Math.min(SHIFT_MAX, maxShift)))
+}
+
+function openDialog() {
+  const roomAbove = composerBox.value.top - EDGE - DIALOG_GAP
+  dialogBelow.value = roomAbove < DIALOG_MIN_HEIGHT - 24
+  composerShift.value = dialogBelow.value ? 0 : computeComposerShift()
+  dialogOpen.value = true
+  scrollDialogSoon()
+}
+
+/* 只收字幕：输入条平滑回位，输入框保持聚焦，消息留着接着追问。 */
+function closeDialog() {
+  if (!dialogOpen.value) return
+  dialogOpen.value = false
+  composerShift.value = 0
+  if (open.value) inputRef.value?.focus({ preventScroll: true })
+}
+
+function closeAll() {
+  closeDialog()
+  closeComposer()
 }
 
 function closeComposer() {
   if (!open.value) return
   stopMic()
   draft.value = ''
-  const anim = composerAnimation
-  if (!anim) {
-    open.value = false
-    return
-  }
-  try {
-    anim.reverse()
-  } catch {
-    open.value = false
-    return
-  }
-  anim.onfinish = () => {
-    open.value = false
+  dialogOpen.value = false
+  const panel = composerRef.value
+  const orb = orbButtonRef.value
+  /* 先量当前视觉位置（含下移与进行中的动画），再取消动画，避免第一帧跳动。 */
+  const from = panel?.getBoundingClientRect()
+  const to = orb?.getBoundingClientRect()
+  const shift = composerShift.value
+  const stale = composerAnimation
+  composerAnimation = null
+  stale?.cancel()
+  composerShift.value = 0
+  const finish = () => {
     composerAnimation = null
+    open.value = false
+    composerShift.value = 0
     orbButtonRef.value?.focus?.({ preventScroll: true })
   }
+  if (!from || !to || !from.width || !from.height) {
+    finish()
+    return
+  }
+  const dx = to.left + to.width / 2 - (from.left + from.width / 2)
+  const dy = to.top + to.height / 2 - (from.top + from.height / 2)
+  const sx = Math.max(0.04, to.width / from.width)
+  const sy = Math.max(0.04, to.height / from.height)
+  let anim
+  try {
+    anim = panel.animate(
+      [
+        { transform: `translate(0, ${shift}px) scale(1, 1)`, borderRadius: '27px', opacity: 1 },
+        { transform: `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})`, borderRadius: '999px', opacity: 0 },
+      ],
+      { duration: 300, easing: 'cubic-bezier(.4,0,.55,1)', fill: 'both' },
+    )
+  } catch {
+    finish()
+    return
+  }
+  composerAnimation = anim
+  anim.onfinish = () => {
+    if (composerAnimation !== anim) return
+    finish()
+  }
+  anim.oncancel = () => {
+    if (composerAnimation !== anim) return
+    finish()
+  }
+}
+
+/* ---------------- 字幕 ---------------- */
+
+function appendTurn(role, text = '') {
+  const turn = {
+    id: `turn-${dialogSeq++}`,
+    role,
+    text,
+    at: Date.now(),
+    streaming: role === 'assistant' && !text,
+    error: false,
+    timer: 0,
+  }
+  dialogTurns.value.push(turn)
+  if (dialogTurns.value.length > DIALOG_MAX_TURNS) {
+    dialogTurns.value.splice(0, dialogTurns.value.length - DIALOG_MAX_TURNS)
+  }
+  return turn
+}
+
+/* 按顺序认领回复：连续追问时，先发出的那条先拿到自己的回答。 */
+function activeAssistantTurn() {
+  return dialogTurns.value.find((turn) => turn.role === 'assistant' && turn.streaming) || null
+}
+
+function settleTurn(turn, text, { error = false } = {}) {
+  if (!turn) return
+  if (turn.timer) {
+    window.clearTimeout(turn.timer)
+    turn.timer = 0
+  }
+  turn.text = String(text || '').trim()
+  turn.streaming = false
+  turn.error = Boolean(error)
+  scrollDialogSoon()
+}
+
+/* 助手一直没有回话时别让三点动画转到底，超时就明确提示。 */
+function armReplyTimeout(turn) {
+  if (!turn || turn.timer) return
+  turn.timer = window.setTimeout(() => {
+    if (!turn.streaming) return
+    /* 已经收到一部分回复就保留内容，只结束流式状态。 */
+    if (turn.text) {
+      turn.streaming = false
+      return
+    }
+    settleTurn(turn, t('没有收到回复，请再试一次'), { error: true })
+  }, DIALOG_REPLY_TIMEOUT)
+}
+
+function scrollDialogSoon() {
+  nextTick(() => {
+    const el = dialogLogRef.value
+    if (el) el.scrollTop = el.scrollHeight
+  })
 }
 
 /* ---------------- 语音 / 对话后端 ---------------- */
@@ -411,13 +622,25 @@ function attachHandlers() {
   })
 }
 
-async function ensureVoiceClient() {
+async function ensureVoiceClient({ silent = false } = {}) {
   // 跳页交接过来的活动会话：直接复用，不重连（这是语音不中断的关键）。
   if (
     isVoiceLive() &&
     getVoiceClient() &&
     (!pageSessionId.value || pageSessionId.value === voiceRuntime.sessionId)
   ) {
+    // 全局音色在别处（语音台）改过：复用前先按新音色重连，保证改一次处处生效。
+    if (voicePrefs.voice && voiceRuntime.voice && voicePrefs.voice !== voiceRuntime.voice) {
+      try {
+        await reconnectVoice({
+          voice: voicePrefs.voice,
+          page: voicePagePayload(),
+          autoMic: voiceRuntime.micOn,
+        })
+      } catch (error) {
+        console.warn('[FloatingVoiceOrb] voice switch failed:', error)
+      }
+    }
     voiceClient = getVoiceClient()
     sessionId = voiceRuntime.sessionId || sessionId
     attachHandlers()
@@ -437,6 +660,9 @@ async function ensureVoiceClient() {
       await openVoice({
         sessionId: pageSession,
         page: voicePagePayload(),
+        // 与新语音台共用同一份音色/语速偏好，避免两边声音不一致。
+        voice: voicePrefs.voice,
+        speed: voicePrefs.speed,
         // 打字提问不应该顺手打开麦克风；开麦只由用户点麦克风触发。
         autoMic: false,
       })
@@ -447,7 +673,7 @@ async function ensureVoiceClient() {
     } catch (error) {
       // 以前这里只打 console.warn，用户看到的就是"点了没反应"；现在明确告知原因。
       console.warn('[FloatingVoiceOrb] voice backend unavailable:', error)
-      toast.show(error?.message || t('语音服务暂时不可用，请稍后重试'), { tone: 'error' })
+      if (!silent) toast.show(error?.message || t('语音服务暂时不可用，请稍后重试'), { tone: 'error' })
       voiceClient = null
       return null
     } finally {
@@ -457,11 +683,26 @@ async function ensureVoiceClient() {
   return voiceConnecting
 }
 
-function handleCaption({ role, text } = {}) {
+function handleCaption({ role, text, final } = {}) {
   const clean = String(text || '').trim()
   if (!clean) return
   // 字幕的落库与广播由 voiceRuntime 统一处理，这里只更新气泡上的临时文本，避免重复入账。
-  if (role === 'user') draft.value = clean
+  if (role === 'user') {
+    draft.value = clean
+    return
+  }
+  if (role !== 'assistant') return
+  /* 打字提问的回复走语音链路时是流式的：逐段刷新同一条字幕，final 才定稿。 */
+  const turn = activeAssistantTurn()
+  if (!turn) return
+  turn.text = clean
+  turn.error = false
+  turn.streaming = !final
+  if (final && turn.timer) {
+    window.clearTimeout(turn.timer)
+    turn.timer = 0
+  }
+  scrollDialogSoon()
 }
 
 async function toggleMic() {
@@ -527,6 +768,66 @@ function scheduleActionHide() {
   }, 240)
 }
 
+function toggleVoicePanel() {
+  if (voiceBusy.value) return
+  window.clearTimeout(actionHideTimer)
+  actionsHovered.value = true
+  voicePanelOpen.value = !voicePanelOpen.value
+}
+
+function closeVoicePanel() {
+  voicePanelOpen.value = false
+}
+
+/**
+ * 选择播报音色。
+ *
+ * 音色写在会话配置里，活动会话必须重连才生效；没有活动会话时只更新全局偏好，
+ * 下一次连接（任意页面）自然使用新音色。
+ */
+async function chooseVoice(id) {
+  const next = String(id || '').trim()
+  if (!next || voiceBusy.value) return
+  const previous = voicePrefs.voice
+  if (next === previous) {
+    closeVoicePanel()
+    return
+  }
+  setVoicePreference(next)
+  closeVoicePanel()
+  if (!isVoiceLive()) {
+    toast.show(t('已切换为 {name}', { name: voiceLabel(next) }), { tone: 'success' })
+    return
+  }
+  voiceBusy.value = true
+  try {
+    await reconnectVoice({ voice: next, page: voicePagePayload(), autoMic: micOn.value })
+    voiceClient = getVoiceClient()
+    sessionId = voiceRuntime.sessionId || sessionId
+    toast.show(t('已切换为 {name}', { name: voiceLabel(next) }), { tone: 'success' })
+  } catch (error) {
+    // 重连失败就回滚偏好，避免界面显示的音色与实际连接不一致。
+    setVoicePreference(previous)
+    console.warn('[FloatingVoiceOrb] voice switch failed:', error)
+    toast.show(error?.message || t('切换音色失败，请重新连接'), { tone: 'error' })
+  } finally {
+    voiceBusy.value = false
+  }
+}
+
+function onKeydown(event) {
+  if (event.key !== 'Escape') return
+  if (voicePanelOpen.value) {
+    closeVoicePanel()
+    return
+  }
+  if (dialogOpen.value) {
+    closeDialog()
+    return
+  }
+  if (open.value) closeComposer()
+}
+
 function stopMic() {
   if (!micOn.value) return
   // 只停采集，不关连接；运行时同步 micOn，跳页后新页面不会误显示“正在听”。
@@ -550,27 +851,56 @@ function speak(text) {
 async function httpAsk(text) {
   const sid = await ensureHttpSession()
   const response = await api.sendMessage(sid, text)
-  if (response?.reply) speak(response.reply)
+  const reply = String(response?.reply || '').trim()
+  if (reply) speak(reply)
+  return reply
 }
 
-async function dispatchText(text) {
+async function dispatchText(text, turn = null) {
   emit('submit', text)
-  // 有表单的页面把输入交给页面自己的处理器，和在中栏打字完全同一条链路。
+  /* 优先走语音链路：只有它带着当前页画像和 open_page 工具，
+     打字才会像说话一样「知道自己在哪一页、能带用户跳页」。 */
+  let client = null
+  try {
+    /* 静默连接：失败会在下面降级到页面处理器/HTTP，不必先弹一次错误。 */
+    client = await ensureVoiceClient({ silent: true })
+  } catch (error) {
+    console.warn('[FloatingVoiceOrb] voice client unavailable:', error)
+  }
+  if (client?.ready && sendVoiceText(text)) {
+    // 回复由语音链路的 caption 流式推回来；等不到就超时提示。
+    armReplyTimeout(turn)
+    return
+  }
+  /* 语音链路不可用时才退回页面处理器：至少让这段描述能进中栏。 */
   const typed = voicePage.value.onTypedText
   if (typeof typed === 'function') {
+    if (turn?.timer) {
+      window.clearTimeout(turn.timer)
+      turn.timer = 0
+    }
     try {
-      await typed(text)
+      /* 页面处理器会把回复写进中栏；返回值同时喂给字幕，避免两处内容不一致。 */
+      const reply = await typed(text)
+      if (String(reply || '').trim()) {
+        settleTurn(turn, reply)
+      } else {
+        settleTurn(turn, t('没有收到回复，请再试一次'), { error: true })
+      }
       return
     } catch (error) {
       console.warn('[FloatingVoiceOrb] page typed handler failed:', error)
+      settleTurn(turn, t('发送失败，请稍后重试'), { error: true })
+      return
     }
   }
-  const client = await ensureVoiceClient()
-  if (client?.ready && client.sendText(text)) return
   try {
-    await httpAsk(text)
+    const reply = await httpAsk(text)
+    if (reply) settleTurn(turn, reply)
+    else settleTurn(turn, t('没有收到回复，请再试一次'), { error: true })
   } catch (error) {
     console.warn('[FloatingVoiceOrb] text backend unavailable:', error)
+    settleTurn(turn, t('语音服务暂时不可用，请稍后重试'), { error: true })
   }
 }
 
@@ -578,8 +908,17 @@ function submitText() {
   const text = draft.value.trim()
   if (!text) return
   draft.value = ''
-  closeComposer()
-  void dispatchText(text)
+  /* 发送后不关输入条：先让位，再从输入条上沿长出字幕。 */
+  appendTurn('user', text)
+  const turn = appendTurn('assistant')
+  if (!dialogOpen.value) {
+    openDialog()
+  } else if (!dialogBelow.value && !composerShift.value) {
+    composerShift.value = computeComposerShift()
+  }
+  scrollDialogSoon()
+  armReplyTimeout(turn)
+  void dispatchText(text, turn)
 }
 
 /* ---------------- 关闭 / 呼出 ---------------- */
@@ -588,6 +927,7 @@ function hideOrb() {
   showClose.value = false
   open.value = false
   hidden.value = true
+  closeVoicePanel()
   stopMic()
   try {
     voiceClient?.close()
@@ -619,7 +959,8 @@ function onDocumentPointerDown(event) {
   const root = rootRef.value
   if (!root) return
   if (showClose.value && !root.contains(event.target)) showClose.value = false
-  if (open.value && !root.contains(event.target)) closeComposer()
+  if (voicePanelOpen.value && !root.contains(event.target)) closeVoicePanel()
+  if (open.value && !root.contains(event.target)) closeAll()
 
   if (!hidden.value || isInteractive(event.target)) return
   const point = { x: event.clientX, y: event.clientY }
@@ -648,7 +989,12 @@ function onDocumentPointerUp() {
 
 function onResize() {
   pos.value = clampPos(pos.value.x, pos.value.y)
-  if (open.value) composerBox.value = computeComposerBox()
+  if (open.value) {
+    composerBox.value = computeComposerBox()
+    /* 窗口变窄/变矮时重新给字幕让位，避免面板被顶出屏幕。 */
+    if (dialogOpen.value && !dialogBelow.value) composerShift.value = computeComposerShift()
+  }
+  viewportTick.value += 1
 }
 
 watch(surfaceColor, (color) => renderer?.setBackground(color))
@@ -693,6 +1039,7 @@ onMounted(() => {
     sendPageContext(voiceClient)
   }
   document.addEventListener('pointerdown', onDocumentPointerDown, true)
+  document.addEventListener('keydown', onKeydown)
   window.addEventListener('pointermove', onDocumentPointerMove, true)
   window.addEventListener('pointerup', onDocumentPointerUp, true)
   window.addEventListener('resize', onResize)
@@ -706,6 +1053,7 @@ onBeforeUnmount(() => {
   composerAnimation?.cancel()
   resizeObserver?.disconnect()
   document.removeEventListener('pointerdown', onDocumentPointerDown, true)
+  document.removeEventListener('keydown', onKeydown)
   window.removeEventListener('pointermove', onDocumentPointerMove, true)
   window.removeEventListener('pointerup', onDocumentPointerUp, true)
   window.removeEventListener('resize', onResize)
@@ -773,6 +1121,62 @@ onBeforeUnmount(() => {
     </button>
 
     <button
+      v-show="showActions"
+      class="orb-action orb-action-voice"
+      :class="{ 'is-active': voicePanelOpen, 'is-busy': voiceBusy }"
+      type="button"
+      :disabled="voiceBusy"
+      :aria-label="t('声音')"
+      :aria-expanded="voicePanelOpen"
+      :title="t('声音')"
+      :style="{ left: actionsBox.voiceLeft + 'px', top: actionsBox.voiceTop + 'px' }"
+      @pointerenter="onActionsEnter"
+      @pointerleave="onActionsLeave"
+      @click="toggleVoicePanel"
+    >
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M4 9.5v5h3.6L12 18V6L7.6 9.5H4Z" />
+        <path d="M15.8 9a4.3 4.3 0 0 1 0 6M18.4 6.6a8 8 0 0 1 0 10.8" />
+      </svg>
+    </button>
+
+    <div
+      v-if="voicePanelOpen"
+      class="orb-voice-panel"
+      role="menu"
+      :aria-label="t('播报音色')"
+      :style="{ left: voicePanelBox.left + 'px', top: voicePanelBox.top + 'px', width: voicePanelBox.width + 'px' }"
+      @pointerenter="onActionsEnter"
+      @pointerleave="onActionsLeave"
+    >
+      <p class="orb-voice-title">{{ t('播报音色') }}</p>
+      <button
+        v-for="item in voicePrefs.voices"
+        :key="item.id"
+        class="orb-voice-item"
+        :class="{ 'is-current': item.id === voicePrefs.voice }"
+        type="button"
+        role="menuitemradio"
+        :aria-checked="item.id === voicePrefs.voice"
+        @click="chooseVoice(item.id)"
+      >
+        <span>{{ item.label }}</span>
+        <svg
+          v-if="item.id === voicePrefs.voice"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="m5 12 5 5L20 7" />
+        </svg>
+      </button>
+    </div>
+
+    <button
       v-show="showClose && !open"
       class="orb-close"
       type="button"
@@ -785,11 +1189,64 @@ onBeforeUnmount(() => {
       </svg>
     </button>
 
+    <Transition name="orb-sub">
+      <section
+        v-if="dialogOpen"
+        class="orb-dialog"
+        :class="{ 'is-below': dialogBelow }"
+        :style="{
+          left: dialogBox.left + 'px',
+          top: dialogBox.top + 'px',
+          width: dialogBox.width + 'px',
+          maxHeight: dialogMaxHeight + 'px',
+        }"
+        role="log"
+        aria-live="polite"
+      >
+        <header class="orb-dialog-head">
+          <span class="orb-dialog-dot" :class="{ 'is-live': dialogThinking }" aria-hidden="true"></span>
+          <span class="orb-dialog-title">{{ dialogThinking ? t('正在思考') : 'Jarvis' }}</span>
+          <button
+            class="orb-dialog-close"
+            type="button"
+            :aria-label="t('收起字幕')"
+            :title="t('收起字幕')"
+            @click="closeDialog"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
+              <path d="M6 6l12 12M18 6 6 18" />
+            </svg>
+          </button>
+        </header>
+        <div ref="dialogLogRef" class="orb-dialog-log">
+          <template v-for="turn in dialogTurns" :key="turn.id">
+            <p v-if="turn.role === 'user'" class="orb-turn orb-turn-user">{{ turn.text }}</p>
+            <p
+              v-else
+              class="orb-turn orb-turn-ai"
+              :class="{ 'is-error': turn.error, 'is-streaming': turn.streaming }"
+            >
+              <span v-if="turn.text">{{ turn.text }}</span>
+              <span v-else-if="turn.streaming" class="orb-typing" aria-hidden="true">
+                <i></i><i></i><i></i>
+              </span>
+              <span v-if="turn.streaming && turn.text" class="orb-caret" aria-hidden="true"></span>
+            </p>
+          </template>
+        </div>
+      </section>
+    </Transition>
+
     <form
       v-if="open"
       ref="composerRef"
       class="orb-composer"
-      :style="{ left: composerBox.left + 'px', top: composerBox.top + 'px', width: composerBox.width + 'px' }"
+      :style="{
+        left: composerBox.left + 'px',
+        top: composerBox.top + 'px',
+        width: composerBox.width + 'px',
+        transform: `translateY(${composerShift}px)`,
+      }"
       @submit.prevent="submitText"
     >
       <button
@@ -934,6 +1391,232 @@ onBeforeUnmount(() => {
   height: 15px;
 }
 
+/* ---------------- 字幕 ---------------- */
+
+/* 字幕与输入条同宽、尽量矮：用户消息是气泡，AI 回复直接铺在面板里。 */
+.orb-dialog {
+  position: fixed;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  max-height: min(34vh, 224px);
+  padding: 7px 9px 9px;
+  border: 1px solid color-mix(in srgb, var(--accent) 20%, var(--border-subtle));
+  border-radius: 20px;
+  background: color-mix(in srgb, var(--bg-card) 88%, transparent);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.4),
+    0 26px 60px -30px rgba(0, 0, 0, 0.55);
+  -webkit-backdrop-filter: blur(22px) saturate(1.4);
+  backdrop-filter: blur(22px) saturate(1.4);
+  pointer-events: auto;
+  transform: translateY(-100%);
+  transform-origin: 50% 100%;
+}
+
+.orb-dialog.is-below {
+  transform: none;
+  transform-origin: 50% 0%;
+}
+
+/* 从输入条上沿「揭开」，文字不会被纵向拉伸。 */
+.orb-sub-enter-active {
+  transition:
+    clip-path 320ms cubic-bezier(0.16, 1, 0.3, 1) 40ms,
+    opacity 220ms ease 40ms;
+}
+
+.orb-sub-leave-active {
+  transition:
+    clip-path 170ms cubic-bezier(0.4, 0, 0.7, 1),
+    opacity 130ms ease;
+}
+
+.orb-sub-enter-from,
+.orb-sub-leave-to {
+  clip-path: inset(100% 0 0 0 round 20px);
+  opacity: 0;
+}
+
+.orb-dialog.is-below.orb-sub-enter-from,
+.orb-dialog.is-below.orb-sub-leave-to {
+  clip-path: inset(0 0 100% 0 round 20px);
+}
+
+.orb-dialog-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  padding: 0 0 6px 3px;
+}
+
+.orb-dialog-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--text-tertiary);
+}
+
+.orb-dialog-dot.is-live {
+  background: var(--accent);
+  animation: orb-dot 1.4s ease-in-out infinite;
+}
+
+.orb-dialog-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  color: var(--text-tertiary);
+}
+
+.orb-dialog-close {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  transition: color 140ms ease, background 140ms ease;
+}
+
+.orb-dialog-close:hover,
+.orb-dialog-close:focus-visible {
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+}
+
+.orb-dialog-close svg {
+  width: 12px;
+  height: 12px;
+}
+
+.orb-dialog-log {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 2px;
+  scrollbar-width: thin;
+}
+
+.orb-dialog-log::-webkit-scrollbar {
+  width: 4px;
+}
+
+.orb-dialog-log::-webkit-scrollbar-thumb {
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--text-tertiary) 45%, transparent);
+}
+
+.orb-turn {
+  margin: 0;
+  word-break: break-word;
+}
+
+.orb-turn-user {
+  align-self: flex-end;
+  max-width: 80%;
+  margin-bottom: 7px;
+  padding: 5px 10px;
+  border-radius: 13px 13px 4px 13px;
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.orb-turn-ai {
+  align-self: stretch;
+  margin-bottom: 8px;
+  padding: 0 2px;
+  color: var(--text-primary);
+  font-size: 12.8px;
+  line-height: 1.58;
+  white-space: pre-wrap;
+}
+
+.orb-turn-ai.is-error {
+  color: var(--error);
+}
+
+/* 流式生成时稍淡，定稿后回到主文字色，避免和已完成的回复混在一起。 */
+.orb-turn-ai.is-streaming {
+  color: var(--text-secondary);
+}
+
+.orb-typing {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 1.2em;
+}
+
+.orb-typing i {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.3;
+  animation: orb-typing 1.05s ease-in-out infinite;
+}
+
+.orb-typing i:nth-child(2) {
+  animation-delay: 150ms;
+}
+
+.orb-typing i:nth-child(3) {
+  animation-delay: 300ms;
+}
+
+.orb-caret {
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: -2px;
+  background: var(--accent);
+  animation: orb-caret 1s steps(2) infinite;
+}
+
+@keyframes orb-typing {
+  0%,
+  70%,
+  100% {
+    opacity: 0.25;
+    transform: translateY(0);
+  }
+  35% {
+    opacity: 1;
+    transform: translateY(-2px);
+  }
+}
+
+@keyframes orb-caret {
+  50% {
+    opacity: 0;
+  }
+}
+
+@keyframes orb-dot {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
 .orb-composer {
   position: fixed;
   display: flex;
@@ -952,6 +1635,9 @@ onBeforeUnmount(() => {
   backdrop-filter: blur(20px) saturate(1.45);
   pointer-events: auto;
   transform-origin: center center;
+  /* 字幕展开时用这条曲线下移让位：先快后慢，末端轻微回弹。 */
+  transition: transform 340ms cubic-bezier(0.18, 0.89, 0.32, 1.06);
+  will-change: transform;
 }
 
 .orb-mic {
@@ -1112,6 +1798,75 @@ onBeforeUnmount(() => {
   height: 15px;
 }
 
+.orb-action-voice.is-active {
+  color: #fff;
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.orb-voice-panel {
+  position: fixed;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--bg-card) 94%, transparent);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.5),
+    0 20px 44px -24px rgba(0, 0, 0, 0.5);
+  -webkit-backdrop-filter: blur(16px) saturate(1.3);
+  backdrop-filter: blur(16px) saturate(1.3);
+  pointer-events: auto;
+  animation: actions-in 160ms ease-out both;
+}
+
+.orb-voice-title {
+  margin: 2px 8px 5px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--text-tertiary);
+}
+
+.orb-voice-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 9px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.2;
+  text-align: left;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.orb-voice-item:hover,
+.orb-voice-item:focus-visible {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--text-primary);
+}
+
+.orb-voice-item.is-current {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.orb-voice-item svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--accent);
+}
+
 @media (max-width: 720px) {
   .orb-close {
     width: 34px;
@@ -1130,6 +1885,13 @@ onBeforeUnmount(() => {
   .orb-composer,
   .orb-mic,
   .orb-action {
+    animation: none;
+    transition: none;
+  }
+
+  .orb-dialog,
+  .orb-sub-enter-active,
+  .orb-sub-leave-active {
     animation: none;
     transition: none;
   }

@@ -22,6 +22,12 @@ import {
 import { useVoicePage } from '../composables/useVoicePage.js'
 import { PAGE_CATALOG, voicePagePayloadFor } from '../data/voicePages.js'
 import { useI18n } from '../composables/useI18n.js'
+import {
+  rememberVoices,
+  setSpeedPreference,
+  setVoicePreference,
+  voicePrefs,
+} from '../data/voicePrefs.js'
 
 const { locale, t } = useI18n()
 const router = useRouter()
@@ -29,28 +35,6 @@ const router = useRouter()
 const VOICE_API = (import.meta.env.VITE_VOICE_API_BASE || 'http://127.0.0.1:8010').replace(/\/$/, '')
 const MAX_MESSAGES = 36
 const PREVIEW_STATES = ['idle', 'listening', 'thinking', 'speaking', 'muted', 'error']
-const SPEED_MIN = 0.9
-const SPEED_MAX = 1.5
-const VOICE_FALLBACK = [
-  { id: 'zh_female_xiaohe_jupiter_bigtts', label: '小何 2.0' },
-  { id: 'zh_female_vv_jupiter_bigtts', label: 'Vivi 2.0' },
-  { id: 'zh_male_xiaotian_jupiter_bigtts', label: '小天 2.0' },
-  { id: 'zh_male_yunzhou_jupiter_bigtts', label: '云舟 2.0' },
-]
-
-function clampSpeed(value) {
-  const number = Number(value)
-  if (!Number.isFinite(number)) return 1.25
-  return Math.max(SPEED_MIN, Math.min(SPEED_MAX, number))
-}
-
-function readStored(key, fallback) {
-  try {
-    return localStorage.getItem(key) || fallback
-  } catch {
-    return fallback
-  }
-}
 
 const orbRef = ref(null)
 const voiceConfig = ref(null)
@@ -73,8 +57,9 @@ const missing = ref([])
 const lastReasoning = ref(null)
 const latency = ref(null)
 const delegations = ref([])
-const selectedVoice = ref(readStored('expresin.voice', 'zh_female_xiaohe_jupiter_bigtts'))
-const playbackSpeed = ref(clampSpeed(readStored('expresin.speed', '1.25')))
+/* 音色与语速都来自全局偏好：小语音球改过之后，这里会自动跟着变。 */
+const selectedVoice = computed(() => voicePrefs.voice)
+const playbackSpeed = computed(() => voicePrefs.speed)
 const voiceRestarting = ref(false)
 const previewing = ref(false)
 const previewState = ref('idle')
@@ -135,12 +120,7 @@ const orbState = computed(() => {
   return agentState.value
 })
 const configured = computed(() => Boolean(voiceConfig.value?.configured))
-const voiceOptions = computed(() => {
-  const remote = voiceConfig.value?.voices
-  const list = Array.isArray(remote) && remote.length ? remote : VOICE_FALLBACK
-  if (list.some((item) => item.id === selectedVoice.value)) return list
-  return [{ id: selectedVoice.value, label: selectedVoice.value }, ...list]
-})
+const voiceOptions = computed(() => voicePrefs.voices)
 const speedLabel = computed(() => `${playbackSpeed.value.toFixed(2)}x`)
 const modelLabel = computed(() => activeModel.value || voiceConfig.value?.model || 'Doubao Seeduplex 1.2.6.1')
 const filledFields = computed(() =>
@@ -163,27 +143,10 @@ const latencyText = computed(() => {
   return Number.isFinite(value) && value > 0 ? `${(value / 1000).toFixed(2)}s` : ''
 })
 
-function persistVoice(value) {
-  try {
-    localStorage.setItem('expresin.voice', value)
-  } catch {
-    /* ignore storage errors */
-  }
-}
-
-function persistSpeed(value) {
-  try {
-    localStorage.setItem('expresin.speed', String(value))
-  } catch {
-    /* ignore storage errors */
-  }
-}
-
 async function changeVoice(value) {
   const next = String(value || '').trim()
-  if (!next || next === selectedVoice.value) return
-  selectedVoice.value = next
-  persistVoice(next)
+  if (!next || next === voicePrefs.voice) return
+  setVoicePreference(next)
   if (!connected.value || voiceRestarting.value) return
 
   voiceRestarting.value = true
@@ -199,9 +162,7 @@ async function changeVoice(value) {
 }
 
 function changeSpeed(value) {
-  const next = clampSpeed(value)
-  playbackSpeed.value = next
-  persistSpeed(next)
+  const next = setSpeedPreference(value)
   client?.setSpeed(next)
 }
 
@@ -236,11 +197,8 @@ async function loadVoiceConfig() {
     const remoteVoices = Array.isArray(voiceConfig.value?.voices)
       ? voiceConfig.value.voices
       : []
-    if (remoteVoices.length && !remoteVoices.some((item) => item.id === selectedVoice.value)) {
-      selectedVoice.value = voiceConfig.value.voice || remoteVoices[0].id
-    } else if (!readStored('expresin.voice', '') && voiceConfig.value?.voice) {
-      selectedVoice.value = voiceConfig.value.voice
-    }
+    // 音色表与全局偏好共用：小语音球打开的面板也用同一份列表。
+    if (remoteVoices.length) rememberVoices(remoteVoices)
   } catch (error) {
     configError.value =
       error.name === 'AbortError'

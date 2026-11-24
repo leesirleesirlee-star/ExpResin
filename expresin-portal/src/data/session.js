@@ -343,7 +343,7 @@ export async function sendMessage(text) {
       applyFormState(res.form_state)
       session.missing = res.missing || []
       session.messages.push({ role: 'assistant', content: res.reply })
-      return
+      return res.reply
     } catch (e) {
       const content = e.timeout
         ? '模型响应超时，这次描述暂未写入。你可以重试，或直接在左侧表单填写。'
@@ -355,13 +355,12 @@ export async function sendMessage(text) {
         content,
         params: e.timeout || e.status === 502 ? undefined : { message: e.message },
       })
-      return
+      return content
     }
   }
-  session.messages.push({
-    role: 'assistant',
-    content: '（本地草稿模式）已记录你的描述。请在中栏表单直接填写或核对字段。',
-  })
+  const localReply = '（本地草稿模式）已记录你的描述。请在中栏表单直接填写或核对字段。'
+  session.messages.push({ role: 'assistant', content: localReply })
+  return localReply
 }
 
 export async function uploadRawFile(file, sheet = null) {

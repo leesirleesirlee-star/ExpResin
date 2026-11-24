@@ -3,6 +3,7 @@ import { StepFunRealtimeClient } from './stepfunRealtime.js'
 import { api } from './api.js'
 import { auth } from './auth.js'
 import { emitVoiceEvent } from './voicePages.js'
+import { voicePrefs } from './voicePrefs.js'
 
 /**
  * 全局语音运行时。
@@ -26,7 +27,14 @@ export const voiceRuntime = reactive({
   provider: '',
   model: '',
   error: '',
+  /** 当前连接实际使用的音色；与 voicePrefs.voice 不一致时说明需要重连。 */
+  voice: '',
 })
+
+/** 当前连接实际使用的音色：音色写在会话配置里，改音色只能重连。 */
+let currentVoice = ''
+/** 最近一次连接的页面上下文，音色重连时沿用，避免丢失写入目标。 */
+let lastRequest = { page: null, autoMic: true }
 
 /** 跨页面共用的对话记录；语音台与新建实验页都从这里取历史。 */
 export const transcript = reactive([])
@@ -157,7 +165,13 @@ async function requestCredentials(sid, page, voice, speed) {
  * 建立（或复用）全局语音连接。
  * 已有活动连接时只切换页面上下文，不重连、不清空记录。
  */
-export async function open({ sessionId = '', page = null, voice = '', speed = 1, autoMic = true } = {}) {
+export async function open({ sessionId = '', page = null, voice = '', speed = 0, autoMic = true } = {}) {
+  const targetVoice = String(voice || voicePrefs.voice || '').trim()
+  const targetSpeed = Number(speed) > 0 ? Number(speed) : voicePrefs.speed
+
+  // 音色写在会话配置里，不能中途改：与当前连接不同就重连，记录与会话 id 保留。
+  if (isLive() && targetVoice && currentVoice && targetVoice !== currentVoice) close()
+
   if (isLive()) {
     // 同一个实验会话：只切换页面上下文，保持连续。
     if (!sessionId || sessionId === voiceRuntime.sessionId) {
@@ -175,7 +189,7 @@ export async function open({ sessionId = '', page = null, voice = '', speed = 1,
     try {
       const sid = await ensurePortalSession(sessionId)
       voiceRuntime.sessionId = sid
-      const credentials = await requestCredentials(sid, page, voice, speed)
+      const credentials = await requestCredentials(sid, page, targetVoice, targetSpeed)
       voiceRuntime.provider = credentials.provider || ''
       voiceRuntime.model = credentials.model || ''
 
@@ -228,11 +242,14 @@ export async function open({ sessionId = '', page = null, voice = '', speed = 1,
       })
 
       const wsUrl = new URL(resolveWsUrl(credentials.ws_url))
-      if (voice) wsUrl.searchParams.set('voice', voice)
-      if (speed) wsUrl.searchParams.set('speed', String(speed))
+      if (targetVoice) wsUrl.searchParams.set('voice', targetVoice)
+      if (targetSpeed) wsUrl.searchParams.set('speed', String(targetSpeed))
       await instance.connect(wsUrl.toString())
 
       client = instance
+      currentVoice = targetVoice
+      lastRequest = { page, autoMic }
+      voiceRuntime.voice = targetVoice
       voiceRuntime.status = 'live'
       voiceRuntime.pageId = page?.id || ''
       sendPage(page, sid)
@@ -274,7 +291,15 @@ export function sendPage(page, sessionId = voiceRuntime.sessionId) {
 }
 
 export function sendText(text) {
-  return client?.sendText(text) || false
+  const clean = String(text || '').trim()
+  if (!clean) return false
+  const ok = client?.sendText(clean) || false
+  if (ok) {
+    /* 打字没有 ASR 事件，补一条用户侧记录：中栏与语音台才和说话时一致。 */
+    pushTranscript('user', clean, Date.now(), 'typed')
+    emitVoiceEvent('caption', { role: 'user', text: clean, final: true, via: 'typed' })
+  }
+  return ok
 }
 
 export function setSpeed(speed) {
@@ -293,6 +318,21 @@ export function stopMic() {
   voiceRuntime.micOn = false
 }
 
+/**
+ * 用新的音色 / 语速重连当前会话，保留会话 id、页面上下文与转写记录。
+ * 没有活动会话时只更新偏好，下次连接自然生效。
+ */
+export async function reconnect({ voice = '', speed = 0, page = undefined, autoMic = undefined } = {}) {
+  if (!client || !voiceRuntime.sessionId) return null
+  const sid = voiceRuntime.sessionId
+  const nextPage = page === undefined ? lastRequest.page : page
+  const nextMic = autoMic === undefined ? voiceRuntime.micOn : Boolean(autoMic)
+  const nextVoice = String(voice || voicePrefs.voice || '').trim()
+  const nextSpeed = Number(speed) > 0 ? Number(speed) : voicePrefs.speed
+  close()
+  return open({ sessionId: sid, page: nextPage, voice: nextVoice, speed: nextSpeed, autoMic: nextMic })
+}
+
 export function close() {
   handoff = false
   try {
@@ -301,6 +341,8 @@ export function close() {
     /* already closed */
   }
   client = null
+  currentVoice = ''
+  voiceRuntime.voice = ''
   voiceRuntime.status = 'idle'
   voiceRuntime.micOn = false
 }

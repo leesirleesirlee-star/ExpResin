@@ -9,8 +9,8 @@ import PanelHead from '../components/PanelHead.vue'
 import { useToast } from '../composables/useToast.js'
 import { useI18n } from '../composables/useI18n.js'
 import { useVoicePage } from '../composables/useVoicePage.js'
-import { onVoiceEvent } from '../data/voicePages.js'
-import { transcript, voiceRuntime } from '../data/voiceRuntime.js'
+import { onVoiceEvent, voicePagePayload } from '../data/voicePages.js'
+import { sendPage, transcript, voiceRuntime } from '../data/voiceRuntime.js'
 import {
   appendMessage,
   applyFormState,
@@ -25,6 +25,7 @@ import {
   sendMessage,
   session,
   setField,
+  startNewSession,
 } from '../data/session.js'
 
 const route = useRoute()
@@ -50,13 +51,25 @@ useVoicePage({
 })
 
 /* 语音写字段后把快照并进同一份 drafts；语音字幕也进入中栏对话，形成完整记录。 */
-const stopVoiceEvents = onVoiceEvent((type, payload) => {
+/* 模型可能连发两次 open_page，这里防抖，避免把刚建好的草稿又清一次。 */
+let lastFreshAt = 0
+const stopVoiceEvents = onVoiceEvent(async (type, payload) => {
   if (type === 'form_state') {
     applyFormState(payload)
     return
   }
+  if (type === 'navigate' && payload?.page === 'setup') {
+    /* 已经站在新建实验页还说「去新建页面」：说明想开一份新草稿，
+       否则路由不变、用户会以为没反应。开完后让语音桥跟着切写入目标。 */
+    const now = Date.now()
+    if (now - lastFreshAt < 1500) return
+    lastFreshAt = now
+    await startNewSession()
+    if (voiceRuntime.sessionId) sendPage(voicePagePayload(), session.sessionId)
+    return
+  }
   if (type === 'caption' && payload?.role && payload?.text) {
-    appendMessage(payload.role, payload.text, { via: 'voice' })
+    appendMessage(payload.role, payload.text, { via: payload.via || 'voice' })
   }
 })
 
@@ -108,7 +121,8 @@ const draftStatus = computed(() => {
 async function onSend(text) {
   streaming.value = true
   try {
-    await sendMessage(text)
+    /* 返回值给语音球的字幕用；中栏渲染逻辑不变。 */
+    return await sendMessage(text)
   } finally {
     streaming.value = false
   }
