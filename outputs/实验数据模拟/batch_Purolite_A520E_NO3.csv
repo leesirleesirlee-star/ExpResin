@@ -1,0 +1,31 @@
+BATCH TEST 实验记录表
+
+Batch adsorption experiment record · Purolite A520E 除硝酸根
+
+实验信息（每行一格，供人读与追溯，不参与自动识别）
+实验编号 (Experiment ID)：RES-20261201-003
+实验日期 (Date)：2026-12-01
+实验员 (Researcher)：Zhang Wei
+吸附剂/材料 (Adsorbent)：Purolite A520E
+目标离子 (Target)：NO3
+初始浓度 C₀ (mg/L)：50
+溶液体积 (mL)：100
+吸附剂质量 (mg)：200
+温度 (degC)：25
+实验目标 (Objective)：A520E 对硝酸根的吸附动力学验证
+备注 / 检测仪器：IC (Thermo Dionex ICS-600)
+
+
+
+NO3 测量数据
+Time (min),Concentration (mg/L),pH
+0,50.0,6.80
+5,43.2,6.82
+10,36.5,6.85
+20,27.8,6.88
+30,21.0,6.91
+60,11.5,6.98
+120,5.2,7.05
+180,3.1,7.08
+240,2.4,7.10
+360,2.2,7.12

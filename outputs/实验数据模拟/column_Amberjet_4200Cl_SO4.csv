@@ -1,0 +1,37 @@
+COLUMN TEST 实验记录表
+
+Column breakthrough experiment record · Amberjet 4200 Cl 除硫酸根
+
+实验信息（每行一格，供人读与追溯，不参与自动识别）
+实验编号 (Experiment ID)：RES-20261201-004
+实验日期 (Date)：2026-12-01
+实验员 (Researcher)：Zhang Wei
+吸附剂/材料 (Adsorbent)：Amberjet 4200 Cl
+目标离子 (Target)：SO4
+初始浓度 C₀ (mg/L)：200
+床体积 BV (mL)：10
+吸附剂质量 (mg)：500
+流速 (mL/min)：2
+温度 (degC)：25
+流向 (Upflow/Downflow)：Downflow
+备注 / 检测仪器：IC (Thermo Dionex ICS-600)
+
+
+
+SO4 测量数据
+Time (min),Effluent Concentration (mg/L),Effluent pH
+0,0.5,7.05
+15,1.0,7.03
+30,2.5,7.00
+45,5.0,6.97
+60,9.0,6.94
+75,15.0,6.92
+90,24.0,6.90
+105,38.0,6.88
+120,58.0,6.86
+135,82.0,6.85
+150,108.0,6.84
+165,134.0,6.83
+180,158.0,6.82
+195,176.0,6.81
+210,190.0,6.80
