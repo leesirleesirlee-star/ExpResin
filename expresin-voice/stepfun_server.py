@@ -71,6 +71,9 @@ STEPFUN_VAD_PREFIX_MS = int(os.getenv("STEPFUN_VAD_PREFIX_MS", "300"))
 STEPFUN_VAD_SILENCE_MS = int(os.getenv("STEPFUN_VAD_SILENCE_MS", "600"))
 STEPFUN_VAD_THRESHOLD = int(os.getenv("STEPFUN_VAD_THRESHOLD", "2500"))
 STEPFUN_MIN_SPEECH_MS = int(os.getenv("STEPFUN_MIN_SPEECH_MS", "220"))
+# 播报中检测到人声后，持续这么久仍没停下才真正打断（> MIN_SPEECH，避免把回声当打断）。
+# 不能等 speech_stopped：server_vad 的 silence_duration 有 600ms，那时候一句话已经播完了。
+STEPFUN_BARGE_DEBOUNCE_MS = max(120, int(os.getenv("STEPFUN_BARGE_DEBOUNCE_MS", "260")))
 STEPFUN_TOOL_TIMEOUT = max(20, int(os.getenv("STEPFUN_TOOL_TIMEOUT", "90")))
 STEPFUN_ASYNC_GRACE_MS = max(300, int(os.getenv("STEPFUN_ASYNC_GRACE_MS", "900")))
 VOICE_TICKET_TTL_SECONDS = max(30, int(os.getenv("VOICE_TICKET_TTL_SECONDS", "120")))
@@ -133,6 +136,8 @@ TOOL_LABELS = {
     "record_experiment_details": "保存实验信息",
     "ask_deepseek": "DeepSeek 科研分析",
     "open_page": "切换页面",
+    "set_theme": "切换主题",
+    "end_conversation": "结束对话",
 }
 
 
@@ -196,6 +201,38 @@ TOOL_DEFINITIONS: dict[str, dict[str, Any]] = {
     "open_page": {
         "type": "function",
         "function": page_registry.OPEN_PAGE_TOOL,
+    },
+    "set_theme": {
+        "type": "function",
+        "function": {
+            "name": "set_theme",
+            "description": (
+                "切换界面的深色 / 浅色主题。用户说「切换深色模式」「切到浅色」「变暗一点」"
+                "「换主题」时调用。target 用 dark 或 light；用户没指明方向时说「切换」就用 toggle。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "target": {
+                        "type": "string",
+                        "enum": ["dark", "light", "toggle"],
+                        "description": "目标主题：dark=深色，light=浅色，toggle=在深浅色之间切换。",
+                    }
+                },
+                "required": ["target"],
+            },
+        },
+    },
+    "end_conversation": {
+        "type": "function",
+        "function": {
+            "name": "end_conversation",
+            "description": (
+                "用户要结束/退出当前语音对话时说「结束对话」「退出」「再见」「先这样吧」等。"
+                "调用后浏览器会向用户弹出二次确认，不要直接结束，等用户确认。"
+            ),
+            "parameters": {"type": "object", "properties": {}},
+        },
     },
 }
 
@@ -361,6 +398,7 @@ class StepFunBridge:
         self.page = page_registry.resolve_page(page)
         self.page_session_id = ctx.session_id
         self.pending_page = ""
+        self.last_end_at = 0.0
         self.portal = PortalClient(ctx, timeout=STEPFUN_TOOL_TIMEOUT)
         self.session_ready = False
         self.greeted = False
@@ -387,6 +425,8 @@ class StepFunBridge:
         self.response_id = ""
         self.response_cancelled = False
         self.pending_barge_in = False
+        self.barge_task: asyncio.Task[Any] | None = None
+        self.config_dirty = False
         self.delivering_result = False
         self.jobs: dict[str, DelegatedJob] = {}
         self.pending_results: list[DelegatedJob] = []
@@ -401,8 +441,11 @@ class StepFunBridge:
     async def _send(self, payload: dict[str, Any]) -> None:
         await self.upstream.send(json.dumps(payload, ensure_ascii=False))
 
-    async def _state(self, state: str) -> None:
-        await self._ui({"type": "state", "state": state})
+    async def _state(self, state: str, response_id: str = "") -> None:
+        payload: dict[str, Any] = {"type": "state", "state": state}
+        if response_id:
+            payload["response_id"] = response_id
+        await self._ui(payload)
 
     async def _apply_page(self, raw_page: Any, raw_session_id: Any = None) -> None:
         """前端上报当前页面：页面变化时同步新提示词与工具，必要时切换实验会话。"""
@@ -422,7 +465,11 @@ class StepFunBridge:
             self.pending_page = ""
 
         if page_changed or session_changed:
-            await self._send(_session_payload(self.voice, self.page))
+            if self.response_active:
+                # 正在播报时切页：提示词/工具等本轮结束再同步，避免打断 TTS。
+                self.config_dirty = True
+            else:
+                await self._send(_session_payload(self.voice, self.page))
         await self._ui(
             {
                 "type": "page_state",
@@ -456,6 +503,39 @@ class StepFunBridge:
             payload["response_id"] = self.response_id
         return payload
 
+    async def _flush_session_config(self) -> None:
+        if not self.config_dirty or self.response_active or self.closed:
+            return
+        self.config_dirty = False
+        await self._send(_session_payload(self.voice, self.page))
+
+    def _cancel_barge_task(self) -> None:
+        task = self.barge_task
+        self.barge_task = None
+        if task and not task.done():
+            task.cancel()
+
+    def _schedule_barge_in(self) -> None:
+        if self.barge_task and not self.barge_task.done():
+            return
+        self.barge_task = asyncio.create_task(self._confirm_barge_in())
+
+    async def _confirm_barge_in(self) -> None:
+        """播报中持续有人声：不等 server_vad 判停，主动停播并取消本轮回答。"""
+        try:
+            await asyncio.sleep(STEPFUN_BARGE_DEBOUNCE_MS / 1000)
+        except asyncio.CancelledError:
+            return
+        if self.closed or not self.pending_barge_in or not self.user_speaking:
+            return
+        self.pending_barge_in = False
+        await self._ui({"type": "audio_clear", "response_id": self.response_id})
+        if self.response_active:
+            self.response_active = False
+            self.response_cancelled = True
+            await self._send(self._cancel_message())
+        await self._state("listening")
+
     async def run(self) -> None:
         tasks = [
             asyncio.create_task(self._read_upstream(), name="stepfun-upstream"),
@@ -473,7 +553,7 @@ class StepFunBridge:
 
     async def _cancel_background_tasks(self) -> None:
         tasks: list[asyncio.Task[Any]] = []
-        for task in (self.followup_task, self.result_flush_task):
+        for task in (self.followup_task, self.result_flush_task, self.barge_task):
             if task and not task.done():
                 tasks.append(task)
         tasks.extend(task for task in self.tool_tasks if not task.done())
@@ -560,6 +640,8 @@ class StepFunBridge:
             if self.response_active:
                 self.response_active = False
                 self.response_cancelled = True
+                # 客户端本地已经停播；这条事件保证其他调用方也能立刻清掉队列。
+                await self._ui({"type": "audio_clear", "response_id": self.response_id})
                 await self._send(self._cancel_message())
             return
         if kind == "ping":
@@ -589,11 +671,13 @@ class StepFunBridge:
             self.user_speaking = True
             self.speech_started_at = time.monotonic()
             if self.response_active and self.response_saw_audio:
-                # 播放中收到的短促“语音开始”很可能是扬声器回声。
-                # 先不取消回答，等 speech_stopped 根据时长决定，避免自己打断自己。
+                # 播报中的「语音开始」既可能是真人插话，也可能是扬声器回声。
+                # 先起一个略长于 MIN_SPEECH 的定时器：持续说话才停播，
+                # 用户马上停下（回声/咳嗽）则走 speech_stopped 的噪声分支。
                 self.pending_barge_in = True
+                self._schedule_barge_in()
                 return
-            await self._ui({"type": "audio_clear"})
+            await self._ui({"type": "audio_clear", "response_id": self.response_id})
             if self.response_active:
                 self.response_active = False
                 self.response_cancelled = True
@@ -601,6 +685,7 @@ class StepFunBridge:
             await self._state("listening")
             return
         if kind == "input_audio_buffer.speech_stopped":
+            self._cancel_barge_task()
             now = time.monotonic()
             speech_ms = (
                 round((now - self.speech_started_at) * 1000)
@@ -619,7 +704,7 @@ class StepFunBridge:
                 return
             if self.pending_barge_in:
                 self.pending_barge_in = False
-                await self._ui({"type": "audio_clear"})
+                await self._ui({"type": "audio_clear", "response_id": self.response_id})
                 if self.response_active:
                     self.response_active = False
                     self.response_cancelled = True
@@ -706,18 +791,25 @@ class StepFunBridge:
                             "model": STEPFUN_MODEL,
                         }
                     )
-                    await self._state("speaking")
+                    await self._state("speaking", self.response_id)
                 await self._ui(
                     {
                         "type": "audio",
                         "delta": delta,
+                        "response_id": self.response_id,
                         "item_id": event.get("item_id"),
                     }
                 )
             return
         if kind == "response.audio.done":
             if self.response_active:
-                await self._ui({"type": "audio_done", "item_id": event.get("item_id")})
+                await self._ui(
+                    {
+                        "type": "audio_done",
+                        "response_id": self.response_id,
+                        "item_id": event.get("item_id"),
+                    }
+                )
             return
         if kind == "response.audio_transcript.delta":
             text = _clip(event.get("delta"), 4000)
@@ -851,6 +943,7 @@ class StepFunBridge:
         self.response_active = False
         self.response_done = True
         self.ack_pending = False
+        await self._flush_session_config()
         if status.lower() in {"cancelled", "canceled", "failed"}:
             self.response_cancelled = False
             self.tool_outputs_sent = False
@@ -1003,6 +1096,10 @@ class StepFunBridge:
                     _clip(job.args.get("page"), 32),
                     _clip(job.args.get("reason"), 200),
                 )
+            elif job.name == "set_theme":
+                result = await self._tool_set_theme(_clip(job.args.get("target"), 12))
+            elif job.name == "end_conversation":
+                result = await self._tool_end_conversation()
             else:
                 result = "未知工具，请重新询问用户。"
             job.result = result
@@ -1229,8 +1326,26 @@ class StepFunBridge:
             }
         )
         # 页面能力变了，立刻把新的提示词与工具集合推给上游会话。
-        await self._send(_session_payload(self.voice, self.page))
+        # 但正在播报时先挂起：中途 session.update 会让 TTS 出现可听见的停顿。
+        if self.response_active:
+            self.config_dirty = True
+        else:
+            await self._send(_session_payload(self.voice, self.page))
         return page_registry.open_page_result(target_id)
+
+    async def _tool_set_theme(self, target: str) -> str:
+        target = target if target in ("dark", "light", "toggle") else "toggle"
+        await self._ui({"type": "set_theme", "target": target})
+        label = {"dark": "深色", "light": "浅色", "toggle": "主题"}[target]
+        return f"已请求切换为{label}，浏览器会立即生效。"
+
+    async def _tool_end_conversation(self) -> str:
+        now = time.monotonic()
+        if now - self.last_end_at < 5.0:
+            return "已请求用户确认结束对话，请等待用户确认。"
+        self.last_end_at = now
+        await self._ui({"type": "end_conversation"})
+        return "已请求用户确认结束对话，请等待用户确认，不要重复请求。"
 
 
 @app.get("/api/voice/health")

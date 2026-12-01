@@ -137,25 +137,73 @@ Host 头与 TLS SNI 仍然是原域名，因此鉴权与证书不受影响。连
 
 结果同时写入日志并推送到页面右侧 `FIRST AUDIO`。这比用“感觉延迟”更可靠。
 
-## 播放语速
+## 播放语速与打断
+
+### 打断（barge-in）
+
+优先使用豆包原生协议；当前账号的 1.2 实测显示 ASR 首字事件可能晚于旧 TTS
+结束，因此额外保留桥端 PCM 快速兜底。两个版本的状态机不能混用：
+
+- **Seeduplex 1.2.6.1（当前默认）**：快速路径直接分析浏览器经过 AEC 后上行的
+  PCM；连续 4 个有效人声帧（约 80–100ms）就发送 `audio_clear + response.cancel`，
+  不等 ASR。`conversation.item.input_audio_transcription.started` 仍作为第二道
+  原生兜底，到达时立即清队列，但不再重复取消。阈值由 `DOUBAO_PCM_BARGE_RMS`
+  （默认 520）、`DOUBAO_PCM_BARGE_FRAMES`（默认 4）控制；可用
+  `DOUBAO_PCM_BARGE_IN=0` 关闭。日志会输出 `pcm barge-in` 及周期性 RMS/阈值。
+- **Seed-Realtime 1.3.0.0（账号开通后可选）**：只由 `response.created`、
+  `response.canceled`、`response.done` 驱动播放状态；ASR 事件只用于字幕。
+  用户开口时服务端主动下发 `response.canceled`，桥立即清空播放队列。
+  官方已废弃上行 `response.cancel`，所以该模式下手动停播也只清理本地与桥内队列。
+
+启用 1.3 需要同时配置：
+
+```dotenv
+DOUBAO_WS_URL=wss://openspeech.bytedance.com/api/v3/realtime
+DOUBAO_MODEL=1.3.0.0
+```
+
+该链路需要账号具备 `volc.speech.realtime` 资源权限；否则会握手返回 HTTP 403 /
+`45000030 requested resource not granted`，此时继续使用默认 1.2.6.1。
+
+两条链路都使用 response id 隔离：`audio` / `audio_clear` / `state` 带当前轮次 id，
+被打断轮次的晚到音频直接丢弃；客户端只在新一条 `state=speaking` 时重新打开
+接收开关，任何音频包都不能自行恢复播放。
+
+StepFun 回滚链路同样按 response id 隔离；服务端在检测到持续人声
+（`STEPFUN_BARGE_DEBOUNCE_MS`，默认 260ms）后主动清队列并取消 response，
+不再等 `speech_stopped`（server_vad 判停有 600ms，等它一句话已经播完了）。
 
 ### 播放与麦克风调度
 
-语音播放期间前端会暂时门控麦克风上行，避免扬声器回声被上游 server VAD
-误判为用户插话。此时点击麦克风按钮会显示「打断回答」，先取消当前 response
-再开放麦克风；回答结束且播放队列清空后自动恢复聆听。
+全双工（豆包）不门控麦克风上行，用户可以随时插话；半双工（StepFun 回滚）
+在播放期间暂时门控上行，避免 server VAD 把扬声器回声当成插话。
 
-服务端同时保留三层保护：
+### 播放器
 
-- 播放中的 `speech_started` 先标记为疑似回声，过短的轮次不进入 `thinking`；
-- 取消 response 后的晚到音频包直接丢弃；
-- 本轮结束的 cancelled/failed 统一回到 `listening`，并按 response id
-  忽略旧 response 的晚到事件。
+播放从「主线程逐段 `AudioBufferSourceNode.start()`」改成 **AudioWorklet 环形缓冲**：
+PCM 队列在音频线程消费，路由切换 / WebGL 初始化 / GC 造成的主线程抖动
+不会再直接变成断音。AudioWorklet 不可用时自动回退到旧的调度器。
 
-前端播放器默认使用 `1.25x` 语速，代码位于
-`expresin-portal/src/data/stepfunRealtime.js` 的 `PLAYBACK_RATE`。
-播放端使用 WSOLA 波形相似搜索与 Hann 交叠，只压缩时间轴，不改变音调。
-修改语速后需要刷新页面或重新连接语音会话。
+- 1x 语速直通（豆包把语速放在服务端），只有本地变速才走 WSOLA；
+- 打断时 18ms 淡出，避免硬切爆音；
+- 打断后 UI 立即回到 `listening`，不等桥回包。
+
+前端默认 `1.25x` 语速见 `expresin-portal/src/data/stepfunRealtime.js`
+的 `PLAYBACK_RATE`；播放端用 WSOLA 波形相似搜索与 Hann 交叠，只压缩时间轴，
+不改变音调。修改语速后需要刷新页面或重新连接语音会话。
+
+### 跳页交接
+
+- 明确命令（“带我去/打开/跳到某页”）在 ASR 终稿到达时由 `pages.detect_navigation_intent`
+  直接兜底跳转，不依赖模型首轮是否真的发出 `open_page`；普通问句和否定句不触发，
+  2.5s 内的重复导航事件只发一次；
+- `session.update` 按官方 demo 显式携带 `session.id`，日志同时打印页面与工具数；
+- 页面切换只更新语音桥的页面上下文，不重建 WebSocket / AudioContext / 麦克风；
+- 页面提示词与工具更新（`session.update`）如果遇到正在播报，会挂起到本轮
+  `response.done` 后再推给上游，避免中途重配造成一次可听见的停顿；
+- 前端对同一次跳页的重复 `page` 上报做 1.2s 去重；
+- 小语音球的 WebGL 初始化延后到路由过渡后的空闲帧，不和语音抢主线程。
+
 
 ## 桥的选择与回滚
 

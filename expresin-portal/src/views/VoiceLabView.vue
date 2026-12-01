@@ -9,9 +9,7 @@ import {
   clearTranscript,
   close as closeVoice,
   getClient as getVoiceClient,
-  isHandoff,
   isLive as isVoiceLive,
-  markHandoff,
   open as openVoice,
   pushTranscript,
   startMic as startVoiceMic,
@@ -20,7 +18,7 @@ import {
   voiceRuntime,
 } from '../data/voiceRuntime.js'
 import { useVoicePage } from '../composables/useVoicePage.js'
-import { PAGE_CATALOG, voicePagePayloadFor } from '../data/voicePages.js'
+import { onVoiceEvent, PAGE_CATALOG, voicePagePayloadFor } from '../data/voicePages.js'
 import { useI18n } from '../composables/useI18n.js'
 import {
   rememberVoices,
@@ -379,17 +377,19 @@ function handleVoiceNavigate(message) {
   const page = PAGE_CATALOG[target]
   if (!page?.path) return
   const sid = sessionId.value
-  // 关键：不关闭语音连接，只标记「语音驱动的交接」，让新页面接管同一个会话。
-  markHandoff()
+  // 语音连接归全局运行时所有，跳页不关闭、不重连，新页面接管同一个会话。
   if (target === 'setup' && sid) {
     router
       .push({ path: page.path, query: { session: sid } })
-      .catch(() => {
-        /* 跳转失败时留在语音台，连接保持，用户可以直接继续说 */
+      .catch((error) => {
+        /* 跳转失败时留在语音台，连接保持；日志用于定位首次跳转被守卫拦截等问题。 */
+        console.warn('[voice] navigate failed', target, error)
       })
     return
   }
-  router.push(page.path).catch(() => {})
+  router.push(page.path).catch((error) => {
+    console.warn('[voice] navigate failed', target, error)
+  })
 }
 
 async function sendText(text) {
@@ -651,18 +651,22 @@ onMounted(async () => {
   }
 })
 
+// 用户在全局确认框点「确认结束」后，语音运行时已经关闭连接；
+// 这里只负责把本页的本地状态（连接灯、麦克风灯、orb 状态）复位到空闲。
+const offVoiceEnded = onVoiceEvent((type) => {
+  if (type === 'voice_ended') endConversation({ silent: true })
+})
+
 onBeforeUnmount(() => {
   disposed = true
   cancelAnimationFrame(analysisRaf)
   if (previewTimer) clearInterval(previewTimer)
   if (confirmTimer) clearTimeout(confirmTimer)
-  // 只撤销本页绑定。语音驱动的跳页要保留连接；普通离开页面才真正关闭。
+  offVoiceEnded()
+  // 只撤销本页绑定：语音连接归全局运行时所有，手动切页也保留（像打电话切应用一样），
+  // 由「结束对话」按钮或语音「结束对话」二次确认才真正关闭。
   unbindVoice?.()
   unbindVoice = null
-  if (!isHandoff()) {
-    closeVoice()
-    client = null
-  }
 })
 </script>
 

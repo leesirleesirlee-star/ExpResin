@@ -65,6 +65,7 @@ let targetInput = 0
 let targetOutput = 0
 let bands = { low: 0, mid: 0, high: 0 }
 let previousBodyOverflow = ''
+let initIdle = 0
 
 const quickPrompts = ['新建一个标定曲线实验', '记录今天的实验参数', '帮我检查还缺哪些信息']
 const statusCopy = { idle: '待命', listening: '聆听中', thinking: '思考中', speaking: '播报中', muted: '已静音', error: '连接中断' }
@@ -359,26 +360,53 @@ function endConversation() {
   settingsBubble.reset()
 }
 
+// 缓存上一次写入的值：值没变就不碰 DOM，避免 60fps 下每帧写 6 个 style 触发 style recalc。
+// 位移用 transform（合成层），left/top 固定 0，不再每帧写布局属性。
+let lastPanel = null
+
 function syncPanel() {
   const panel = panelRef.value
   if (!panel || !renderer || fallback.value) return
   const rect = renderer.contentRectCss()
   const p = Math.max(0, Math.min(1, rect.progress))
   const opacity = p <= 0.52 ? 0 : Math.min(1, (p - 0.52) / 0.34)
-  if (expanded.value && p > 0.5) {
-    panel.style.left = '0px'
-    panel.style.top = '0px'
-    panel.style.width = '100vw'
-    panel.style.height = '100dvh'
-  } else {
-    panel.style.left = `${rect.x}px`
-    panel.style.top = `${rect.y}px`
-    panel.style.width = `${rect.width}px`
-    panel.style.height = `${rect.height}px`
+  const full = expanded.value && p > 0.5
+
+  // 0.5px 精度：过渡期仍平滑，静止期归零后不再重复写。
+  const x = full ? 0 : Math.round(rect.x * 2) / 2
+  const y = full ? 0 : Math.round(rect.y * 2) / 2
+  const w = full ? '100vw' : `${rect.width}px`
+  const h = full ? '100dvh' : `${rect.height}px`
+
+  if (!lastPanel) lastPanel = { x: NaN, y: NaN, w: '', h: '', visible: null, interactive: null, opacity: -1 }
+  if (lastPanel.x !== x || lastPanel.y !== y) {
+    panel.style.transform = `translate3d(${x}px, ${y}px, 0)`
+    lastPanel.x = x
+    lastPanel.y = y
   }
-  panel.style.opacity = String(opacity)
-  panel.style.visibility = opacity > 0.02 ? 'visible' : 'hidden'
-  panel.style.pointerEvents = opacity > 0.72 ? 'auto' : 'none'
+  if (lastPanel.w !== w) {
+    panel.style.width = w
+    lastPanel.w = w
+  }
+  if (lastPanel.h !== h) {
+    panel.style.height = h
+    lastPanel.h = h
+  }
+
+  const visible = opacity > 0.02
+  const interactive = opacity > 0.72
+  if (lastPanel.visible !== visible) {
+    panel.style.visibility = visible ? 'visible' : 'hidden'
+    lastPanel.visible = visible
+  }
+  if (lastPanel.interactive !== interactive) {
+    panel.style.pointerEvents = interactive ? 'auto' : 'none'
+    lastPanel.interactive = interactive
+  }
+  if (Math.abs(lastPanel.opacity - opacity) > 0.004) {
+    panel.style.opacity = String(opacity)
+    lastPanel.opacity = opacity
+  }
 }
 
 function frame(now) {
@@ -423,8 +451,22 @@ function syncCenterOffset() {
   renderer.options.centerOffsetY = Math.max(-120, Math.min(160, delta))
 }
 
+/** 空闲帧再建 GL：进入 /jarvis 时路由过渡（新旧页并存）正抢主线程，这里让一让。 */
+function scheduleInit() {
+  const start = () => {
+    initIdle = 0
+    if (!disposed) init()
+  }
+  if (typeof window.requestIdleCallback === 'function') {
+    initIdle = window.requestIdleCallback(start, { timeout: 1200 })
+    return
+  }
+  initIdle = window.setTimeout(start, 220)
+}
+
 async function init() {
   await nextTick()
+  if (disposed) return
   visualState.select(mapVisualState(props.state))
   try {
     renderer = new GlassOrbRenderer(canvasRef.value, {
@@ -438,6 +480,11 @@ async function init() {
       fullscreen: true,
     })
     await renderer.init()
+    if (disposed) {
+      renderer?.destroy()
+      renderer = null
+      return
+    }
     renderer.setBackground(surfaceColor.value)
     syncCenterOffset()
     resizeObserver = new ResizeObserver(() => {
@@ -483,10 +530,15 @@ watch(() => [props.messages.length, props.interimUser, props.interimAssistant], 
 
 onMounted(() => {
   window.addEventListener('keydown', onKeydown)
-  init()
+  scheduleInit()
 })
 onBeforeUnmount(() => {
   disposed = true
+  if (initIdle) {
+    if (typeof window.cancelIdleCallback === 'function') window.cancelIdleCallback(initIdle)
+    else window.clearTimeout(initIdle)
+    initIdle = 0
+  }
   cancelAnimationFrame(raf)
   resizeObserver?.disconnect()
   window.removeEventListener('keydown', onKeydown)
@@ -659,7 +711,7 @@ defineExpose({ setLevels, open: openSurface, close: closeSurface })
 .hero-icon--primary.is-live:hover, .hero-icon--primary.is-live:focus-visible { border-color: var(--accent-deep); background: var(--accent-deep); color: #fff; box-shadow: inset 0 1px 0 rgba(255,255,255,.4), 0 12px 26px -12px color-mix(in srgb, var(--accent) 70%, transparent); }
 .hero-content > small { margin-top: 12px; color: var(--ink-3); font-size: 9px; }
 .is-muted:not(.is-open) .glass-canvas,.is-error:not(.is-open) .glass-canvas { filter: grayscale(.78) saturate(.35); }
-.glass-panel { position: absolute; z-index: 5; overflow: visible; opacity: 0; visibility: hidden; color: var(--ink); }
+.glass-panel { position: absolute; z-index: 5; top: 0; left: 0; overflow: visible; opacity: 0; visibility: hidden; color: var(--ink); will-change: transform; }
 .session-layout { display: flex; flex-direction: column; width: 100%; height: 100%; }
 .is-open .session-layout { padding: 24px clamp(20px, 4vw, 56px); }
 .session-head { position: relative; display: grid; place-items: center; flex: none; padding: 6px 4px 14px; border-bottom: 1px solid var(--line); }

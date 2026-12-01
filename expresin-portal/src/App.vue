@@ -1,14 +1,49 @@
 <script setup>
-import { computed, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import AppHeader from './components/AppHeader.vue'
 import FloatingVoiceOrb from './components/voice/FloatingVoiceOrb.vue'
 import { useToast } from './composables/useToast.js'
+import { useTheme } from './composables/useTheme.js'
 import { navDirection } from './router/index.js'
 import { close as closeVoiceRuntime } from './data/voiceRuntime.js'
+import { onVoiceEvent, emitVoiceEvent } from './data/voicePages.js'
 
-const { toasts, dismiss } = useToast()
+const { toasts, dismiss, show: showToast } = useToast()
+const { setMode, toggleTheme } = useTheme()
 const route = useRoute()
+
+/* 语音指令（全局，不分页面）：切换主题 + 结束对话二次确认。 */
+const endConfirmVisible = ref(false)
+
+const offSetTheme = onVoiceEvent((type, payload) => {
+  if (type !== 'set_theme') return
+  const target = payload?.target
+  if (target === 'dark' || target === 'light') setMode(target)
+  else toggleTheme()
+  showToast('主题已切换', { tone: 'success' })
+})
+
+const offEndConversation = onVoiceEvent((type) => {
+  if (type !== 'end_conversation') return
+  if (!endConfirmVisible.value) endConfirmVisible.value = true
+})
+
+function confirmEndConversation() {
+  endConfirmVisible.value = false
+  closeVoiceRuntime()
+  emitVoiceEvent('voice_ended', { reason: 'confirmed' })
+  showToast('已结束语音对话', { tone: 'info' })
+}
+
+function cancelEndConversation() {
+  endConfirmVisible.value = false
+}
+
+onBeforeUnmount(() => {
+  offSetTheme()
+  offEndConversation()
+})
 
 /* 语音球只悬浮在实验流程的四个主页面上，/jarvis 有自己的全屏球。 */
 const orbRoutes = ['home', 'setup', 'recognize', 'archive']
@@ -77,6 +112,29 @@ const transitionName = computed(() => {
         </button>
       </div>
     </TransitionGroup>
+
+    <Teleport to="body">
+      <Transition name="modal">
+        <div
+          v-if="endConfirmVisible"
+          class="end-confirm-backdrop"
+          @click.self="cancelEndConversation"
+        >
+          <div class="end-confirm" role="dialog" aria-modal="true" aria-label="结束对话确认">
+            <p class="end-confirm-title">结束当前语音对话？</p>
+            <p class="end-confirm-desc">结束后语音连接会断开，已产生的对话记录仍会保留在页面里。</p>
+            <div class="end-confirm-actions">
+              <button type="button" class="end-confirm-btn end-confirm-btn--ghost" @click="cancelEndConversation">
+                取消
+              </button>
+              <button type="button" class="end-confirm-btn end-confirm-btn--danger" @click="confirmEndConversation">
+                确认结束
+              </button>
+            </div>
+          </div>
+        </div>
+      </Transition>
+    </Teleport>
   </div>
 </template>
 
@@ -208,5 +266,84 @@ const transitionName = computed(() => {
     left: var(--space-4);
     width: auto;
   }
+}
+
+/* 语音「结束对话」的全局二次确认，层级高于 toast。 */
+.end-confirm-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: calc(var(--z-toast) + 20);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-4);
+  background: color-mix(in srgb, var(--bg-canvas) 55%, transparent);
+  backdrop-filter: blur(2px);
+}
+.end-confirm {
+  width: 360px;
+  max-width: 100%;
+  padding: var(--space-5);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--bg-secondary);
+  box-shadow: var(--shadow-lg);
+}
+.end-confirm-title {
+  margin: 0;
+  font: var(--text-lg);
+  color: var(--text-primary);
+}
+.end-confirm-desc {
+  margin: var(--space-2) 0 var(--space-4);
+  font: var(--text-sm);
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+.end-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+.end-confirm-btn {
+  padding: var(--space-2) var(--space-4);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  font: var(--text-sm);
+  cursor: pointer;
+  transition: background var(--duration-fast) var(--ease-decelerate);
+}
+.end-confirm-btn--ghost {
+  background: transparent;
+  color: var(--text-secondary);
+}
+.end-confirm-btn--ghost:hover {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+.end-confirm-btn--danger {
+  background: var(--error);
+  border-color: var(--error);
+  color: #fff;
+}
+.end-confirm-btn--danger:hover {
+  filter: brightness(1.06);
+}
+
+.modal-enter-active,
+.modal-leave-active {
+  transition: opacity var(--duration-normal) var(--ease-decelerate);
+}
+.modal-enter-active .end-confirm,
+.modal-leave-active .end-confirm {
+  transition: transform var(--duration-normal) var(--ease-decelerate);
+}
+.modal-enter-from,
+.modal-leave-to {
+  opacity: 0;
+}
+.modal-enter-from .end-confirm,
+.modal-leave-to .end-confirm {
+  transform: translateY(8px) scale(0.98);
 }
 </style>

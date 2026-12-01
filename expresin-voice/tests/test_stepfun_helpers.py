@@ -160,6 +160,8 @@ class StepFunHelpersTest(unittest.TestCase):
                 "record_experiment_details",
                 "ask_deepseek",
                 "open_page",
+                "set_theme",
+                "end_conversation",
             ],
         )
 
@@ -167,7 +169,7 @@ class StepFunHelpersTest(unittest.TestCase):
         page = page_registry.normalize_page("archive")
         payload = bridge._session_payload(page=page)
         names = [item["function"]["name"] for item in payload["session"]["tools"]]
-        self.assertEqual(names, ["ask_deepseek", "open_page"])
+        self.assertEqual(names, ["ask_deepseek", "open_page", "set_theme", "end_conversation"])
         self.assertIn("实验档案", payload["session"]["instructions"])
 
     def test_jarvis_page_forbids_claiming_a_form(self) -> None:

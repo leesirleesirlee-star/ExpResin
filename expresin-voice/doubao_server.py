@@ -15,6 +15,7 @@ Volcengine requirements:
 from __future__ import annotations
 
 import asyncio
+import audioop
 import base64
 import ipaddress
 import json
@@ -24,6 +25,7 @@ import re
 import secrets
 import socket
 import time
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -57,6 +59,18 @@ DOUBAO_OUTPUT_RATE = 24000
 DOUBAO_FRAME_BYTES = 640
 VOICE_TICKET_TTL_SECONDS = max(30, int(os.getenv("VOICE_TICKET_TTL_SECONDS", "120")))
 DOUBAO_TOOL_TIMEOUT = max(20, int(os.getenv("DOUBAO_TOOL_TIMEOUT", "90")))
+# 两种豆包协议不能混用状态机：
+# - Seeduplex 1.2.6.1：官方 demo 在 ASR 首字事件清空播放队列，服务端自行让路；
+# - Seed-Realtime 1.3.0.0：response.created/canceled/done 驱动播放，ASR 只做字幕。
+DOUBAO_NATIVE_RESPONSE_EVENTS = DOUBAO_MODEL == "1.3.0.0"
+# 1.2 在当前账号实测会等旧 TTS 结束后才上报 ASR started。仅依赖该事件仍会
+# 把上一句播完，因此在桥内对 post-AEC 的上行 PCM 做可持续观测的快速打断。
+DOUBAO_PCM_BARGE_IN = os.getenv("DOUBAO_PCM_BARGE_IN", "1").strip().lower() not in {
+    "0",
+    "false",
+}
+DOUBAO_PCM_BARGE_RMS = max(120, int(os.getenv("DOUBAO_PCM_BARGE_RMS", "520")))
+DOUBAO_PCM_BARGE_FRAMES = max(2, int(os.getenv("DOUBAO_PCM_BARGE_FRAMES", "4")))
 # 豆包只能在"听到声音"时触发回答，键盘输入必须自己走一轮带工具的对话，
 # 否则打字就没有页面意识（会说"我不是页面操作工具"）。
 DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY", "").strip()
@@ -91,7 +105,27 @@ VOICE_IDS = {item["id"] for item in VOICE_OPTIONS} | {DOUBAO_VOICE}
 logger = logging.getLogger("expresin.doubao")
 logging.basicConfig(level=os.getenv("VOICE_LOG_LEVEL", "INFO"))
 
-app = FastAPI(title="ExpResin Doubao Duplex Bridge", version="0.1.0")
+async def _warm_upstream_host_cache() -> None:
+    """后台预热/刷新上游地址缓存，避免缓存过期后重连阻塞在探测上。"""
+    interval = max(15.0, DOUBAO_CONNECT_CACHE_SECONDS / 2)
+    while True:
+        try:
+            await _pick_upstream_host(DOUBAO_WS_URL, force=True)
+        except Exception:  # noqa: BLE001 - 预热失败不影响服务，下轮再试
+            logger.exception("doubao upstream warm failed")
+        await asyncio.sleep(interval)
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    task = asyncio.create_task(_warm_upstream_host_cache())
+    try:
+        yield
+    finally:
+        task.cancel()
+
+
+app = FastAPI(title="ExpResin Doubao Duplex Bridge", version="0.1.0", lifespan=_lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
@@ -165,6 +199,8 @@ TOOL_LABELS = {
     "record_experiment_details": "保存实验信息",
     "ask_deepseek": "DeepSeek 科研分析",
     "open_page": "切换页面",
+    "set_theme": "切换主题",
+    "end_conversation": "结束对话",
 }
 
 
@@ -218,6 +254,34 @@ TOOL_DEFINITIONS: dict[str, dict[str, Any]] = {
         },
     },
     "open_page": page_registry.OPEN_PAGE_TOOL,
+    "set_theme": {
+        "type": "function",
+        "name": "set_theme",
+        "description": (
+            "切换界面的深色 / 浅色主题。用户说「切换深色模式」「切到浅色」「变暗一点」"
+            "「换主题」时调用。target 用 dark 或 light；用户没指明方向时说「切换」就用 toggle。"
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "target": {
+                    "type": "string",
+                    "enum": ["dark", "light", "toggle"],
+                    "description": "目标主题：dark=深色，light=浅色，toggle=在深浅色之间切换。",
+                }
+            },
+            "required": ["target"],
+        },
+    },
+    "end_conversation": {
+        "type": "function",
+        "name": "end_conversation",
+        "description": (
+            "用户要结束/退出当前语音对话时说「结束对话」「退出」「再见」「先这样吧」等。"
+            "调用后浏览器会向用户弹出二次确认，不要直接结束，等用户确认。"
+        ),
+        "parameters": {"type": "object", "properties": {}},
+    },
 }
 
 
@@ -322,6 +386,21 @@ class DoubaoBridge:
         self.page_session_id = ctx.session_id
         self.pending_page = ""
         self.response_active = False
+        self.response_id = ""
+        # 已经被打断/取消的 response：晚到的音频包直接丢弃，避免客户端把上一句播完。
+        self.canceled_responses: dict[str, float] = {}
+        # 页面切换时先把提示词/工具挂起，等本轮回答结束再推给上游（中途 session.update
+        # 会让正在播报的语音出现一次可听见的停顿）。
+        self.config_dirty = False
+        self.last_nav_target = ""
+        self.last_nav_at = 0.0
+        # 结束对话请求的去抖：模型偶尔会重复调用 end_conversation，避免确认框反复弹出。
+        self.last_end_at = 0.0
+        self.native_response_events = DOUBAO_NATIVE_RESPONSE_EVENTS
+        self.user_speech_started_at = 0.0
+        self.mic_noise_rms = 80.0
+        self.barge_speech_frames = 0
+        self.mic_frames = 0
         self.input_muted = False
         self.audio_buffer = bytearray()
         self.audio_queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=160)
@@ -337,20 +416,51 @@ class DoubaoBridge:
     async def run(self) -> None:
         await self._send(_session_payload(self.voice, self.speed, self.page))
         self.sender_task = asyncio.create_task(self._audio_sender())
-        try:
-            await asyncio.gather(self._read_browser(), self._read_upstream())
-        finally:
-            self.closed = True
-            if self.sender_task:
-                self.sender_task.cancel()
-            for task in self.tool_tasks:
-                task.cancel()
-            for task in (self.sender_task, *self.tool_tasks):
-                if task:
-                    try:
-                        await task
-                    except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                        pass
+
+        # 两个 reader 谁先结束都意味着会话终止。这里必须用 FIRST_COMPLETED 而不是
+        # gather：gather 要等两个 reader 都退出，而上游断开后 _read_browser 仍阻塞在
+        # receive_text 上，run() 永远不返回，浏览器侧 WebSocket 会一直僵死。
+        browser_task = asyncio.create_task(self._read_browser(), name="doubao-browser")
+        upstream_task = asyncio.create_task(self._read_upstream(), name="doubao-upstream")
+        done, pending = await asyncio.wait(
+            (browser_task, upstream_task), return_when=asyncio.FIRST_COMPLETED
+        )
+        # 上游先断开、浏览器还连着时，必须主动关闭浏览器侧，让前端立刻进入重连，
+        # 而不是僵死到下一次发送失败才收到 1011。
+        upstream_closed_first = upstream_task in done and browser_task in pending
+
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+
+        # 记录非预期异常（不打断后续清理）。
+        for task in done:
+            if task.cancelled():
+                continue
+            exc = task.exception()
+            if exc and not isinstance(
+                exc, (WebSocketDisconnect, ConnectionClosed, asyncio.CancelledError)
+            ):
+                logger.warning("doubao bridge reader ended: %s", exc)
+
+        self.closed = True
+
+        if upstream_closed_first:
+            try:
+                await self.ws.close(code=1012, reason="upstream closed")
+            except Exception:  # noqa: BLE001
+                pass
+
+        if self.sender_task:
+            self.sender_task.cancel()
+        for task in self.tool_tasks:
+            task.cancel()
+        for task in (self.sender_task, *self.tool_tasks):
+            if task:
+                try:
+                    await task
+                except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                    pass
 
     async def _ui(self, payload: dict[str, Any]) -> None:
         if self.closed:
@@ -360,8 +470,11 @@ class DoubaoBridge:
         except Exception:  # noqa: BLE001
             self.closed = True
 
-    async def _state(self, state: str) -> None:
-        await self._ui({"type": "state", "state": state})
+    async def _state(self, state: str, response_id: str = "") -> None:
+        payload: dict[str, Any] = {"type": "state", "state": state}
+        if response_id:
+            payload["response_id"] = response_id
+        await self._ui(payload)
 
     async def _send(self, payload: dict[str, Any]) -> None:
         if self.closed:
@@ -373,6 +486,50 @@ class DoubaoBridge:
         except Exception:  # noqa: BLE001
             self.closed = True
             raise
+
+    def _mark_canceled(self, response_id: str) -> None:
+        key = str(response_id or "").strip()
+        if not key:
+            return
+        now = time.monotonic()
+        self.canceled_responses[key] = now + 30
+        if len(self.canceled_responses) <= 24:
+            return
+        for rid, until in list(self.canceled_responses.items()):
+            if until <= now:
+                self.canceled_responses.pop(rid, None)
+
+    def _is_canceled(self, response_id: str) -> bool:
+        key = str(response_id or "").strip()
+        if not key:
+            return False
+        until = self.canceled_responses.get(key)
+        if not until:
+            return False
+        if until <= time.monotonic():
+            self.canceled_responses.pop(key, None)
+            return False
+        return True
+
+    async def _flush_session_config(self) -> None:
+        """回答播报结束后再同步页面提示词/工具，避免中途打断 TTS。"""
+        if not self.config_dirty or self.response_active or self.closed:
+            return
+        self.config_dirty = False
+        await self._push_session_config()
+
+    async def _cancel_playback(self, response_id: str, *, notify_upstream: bool) -> None:
+        """本地打断：先让浏览器静音并清空播放队列，再决定是否通知上游停止生成。"""
+        rid = str(response_id or self.response_id or "").strip()
+        self.response_active = False
+        self.response_id = ""
+        self.barge_speech_frames = 0
+        self._mark_canceled(rid)
+        await self._ui({"type": "audio_clear", "response_id": rid})
+        if notify_upstream:
+            await self._send({"type": "response.cancel", "event_id": self._event()})
+        await self._state("listening")
+        await self._flush_session_config()
 
     async def _read_browser(self) -> None:
         try:
@@ -416,7 +573,11 @@ class DoubaoBridge:
             self.pending_page = ""
 
         if page_changed or session_changed:
-            await self._push_session_config()
+            if self.response_active:
+                # 正在说话时切页：只挂起配置，等 response.done 后再推送。
+                self.config_dirty = True
+            else:
+                await self._push_session_config()
         await self._ui(
             {
                 "type": "page_state",
@@ -447,16 +608,67 @@ class DoubaoBridge:
 
     async def _push_session_config(self) -> None:
         """页面变化后同步新的提示词与工具集合（豆包 session.update 为全量覆盖）。"""
+        session: dict[str, Any] = {
+            "instructions": _instructions(self.page),
+            "tools": tools_for_page(self.page),
+        }
+        # 官方 demo 的 session.update 会带上当前 session.id；1.2 虽然有时也接受
+        # 无 id 更新，但显式携带能避免更新落到错误/空会话。
+        if self.session_id:
+            session["id"] = self.session_id
+        logger.info(
+            "doubao config push page=%s tools=%s",
+            page_registry.page_id(self.page),
+            len(session["tools"]),
+        )
         await self._send(
             {
                 "type": "session.update",
                 "event_id": self._event(),
-                "session": {
-                    "instructions": _instructions(self.page),
-                    "tools": tools_for_page(self.page),
-                },
+                "session": session,
             }
         )
+
+    def _pcm_barge_detected(self, pcm: bytes) -> bool:
+        """1.2 快速兜底：直接检查浏览器 post-AEC 的上行 PCM。
+
+        1.3 有原生 response.canceled，不走这里。1.2 只有连续 4 个有效人声帧才
+        打断；阈值同时参考连接期间缓慢估计的环境噪声，静音和短脉冲不会触发。
+        """
+        if self.native_response_events or not DOUBAO_PCM_BARGE_IN:
+            return False
+        if len(pcm) < 2 or len(pcm) % 2:
+            return False
+        rms = audioop.rms(pcm, 2)
+        self.mic_frames += 1
+        if not self.response_active:
+            self.barge_speech_frames = 0
+            if 0 < rms < 900:
+                self.mic_noise_rms = self.mic_noise_rms * 0.98 + rms * 0.02
+            return False
+        threshold = max(DOUBAO_PCM_BARGE_RMS, self.mic_noise_rms * 4)
+        if rms >= threshold:
+            self.barge_speech_frames += 1
+        else:
+            self.barge_speech_frames = 0
+        if self.mic_frames % 50 == 0:
+            logger.info(
+                "doubao mic level rms=%s threshold=%s speech_frames=%s",
+                rms,
+                round(threshold),
+                self.barge_speech_frames,
+            )
+        if self.barge_speech_frames < DOUBAO_PCM_BARGE_FRAMES:
+            return False
+        logger.info(
+            "doubao pcm barge-in response=%s rms=%s threshold=%s frames=%s",
+            self.response_id,
+            rms,
+            round(threshold),
+            self.barge_speech_frames,
+        )
+        self.barge_speech_frames = 0
+        return True
 
     async def _handle_browser(self, message: dict[str, Any]) -> None:
         kind = str(message.get("type") or "")
@@ -468,6 +680,9 @@ class DoubaoBridge:
                 data = base64.b64decode(raw)
             except Exception:  # noqa: BLE001
                 return
+            if data and not self.input_muted and self._pcm_barge_detected(data):
+                # 先停旧回答，再继续把这段用户人声送往上游；不等 ASR started。
+                await self._cancel_playback(self.response_id, notify_upstream=True)
             await self._enqueue_audio(data)
             return
         if kind == "clear_audio":
@@ -477,9 +692,16 @@ class DoubaoBridge:
             await self._send({"type": "input_audio_mute.commit", "event_id": self._event()})
             return
         if kind == "cancel":
+            # 1.2 支持客户端 response.cancel；1.3 已废弃上行 cancel，手动停播只需
+            # 在桥和播放器两侧作废旧 response，原生用户打断仍由服务端驱动。
+            response_id = str(message.get("response_id") or self.response_id or "").strip()
             if self.response_active:
-                self.response_active = False
-            await self._send({"type": "response.cancel"})
+                await self._cancel_playback(
+                    response_id,
+                    notify_upstream=not self.native_response_events,
+                )
+            elif not self.native_response_events:
+                await self._send({"type": "response.cancel", "event_id": self._event()})
             return
         if kind == "speed":
             self.speed = max(0.5, min(2.0, float(message.get("speed") or self.speed)))
@@ -644,8 +866,10 @@ class DoubaoBridge:
         if not text:
             return
         if self.response_active:
-            await self._send({"type": "response.cancel"})
-            self.response_active = False
+            await self._cancel_playback(
+                self.response_id,
+                notify_upstream=not self.native_response_events,
+            )
         logger.info("doubao tts request chars=%s", len(text))
         await self._send(
             {
@@ -744,16 +968,7 @@ class DoubaoBridge:
             )
             await self._state("listening")
             # 豆包全双工的工具声明走 session.update（全量覆盖），session.create 里可能被忽略。
-            await self._send(
-                {
-                    "type": "session.update",
-                    "event_id": self._event(),
-                    "session": {
-                        "instructions": _instructions(self.page),
-                        "tools": tools_for_page(self.page),
-                    },
-                }
-            )
+            await self._push_session_config()
             await self._send(
                 {
                     "type": "speech_text_buffer.commit",
@@ -767,9 +982,44 @@ class DoubaoBridge:
             return
         if kind == "session.updated":
             session = event.get("session") if isinstance(event.get("session"), dict) else {}
-            logger.info("doubao session.updated tools=%s", len(session.get("tools") or []))
+            # 1.2 的 ack 只回 session.id，不回显 tools；不能把 0 当成配置失败。
+            logger.info(
+                "doubao session.updated id=%s tools_echo=%s",
+                str(session.get("id") or "-"),
+                len(session.get("tools") or []),
+            )
+            return
+        if kind == "response.created":
+            # Seed-Realtime 1.3：新一轮回复的唯一开播信号。event 示例只有 question_id，
+            # 因此桥内统一沿用这个 turn id，不要求后续 TTS 事件一定带同一个 response_id。
+            self.response_active = True
+            self.response_id = str(
+                event.get("response_id") or event.get("question_id") or self._event()
+            )
+            self.first_audio_at = 0.0
+            self.audio_chars = 0
+            self.barge_speech_frames = 0
+            logger.info("doubao response created turn=%s", self.response_id)
+            await self._state("speaking", self.response_id)
             return
         if kind == "conversation.item.input_audio_transcription.started":
+            now = time.monotonic()
+            self.user_speech_started_at = now
+            played_ms = (now - self.first_audio_at) * 1000 if self.first_audio_at else 0.0
+            logger.info(
+                "doubao user speech started active=%s played=%sms native_events=%s",
+                self.response_active,
+                round(played_ms),
+                self.native_response_events,
+            )
+            if self.native_response_events:
+                # 1.3 的 ASR 与播放器状态完全解耦，只能等 response.canceled。
+                return
+            if self.response_active:
+                # 1.2 官方 demo 的原生打断方式：首字事件立即清空本地队列，服务端会
+                # 自己让路。不要加预热/冷却，也不要画蛇添足地回发 response.cancel。
+                await self._cancel_playback(self.response_id, notify_upstream=False)
+                return
             await self._state("listening")
             return
         if kind == "conversation.item.input_audio_transcription.delta":
@@ -794,7 +1044,14 @@ class DoubaoBridge:
                     "item_id": event.get("item_id"),
                 }
             )
-            await self._state("thinking")
+            # 语音模型偶尔会只口头答应、不真正发 open_page 工具调用（首轮更常见）。
+            # 对「带我去/打开/跳到某页」这类明确命令做确定性兜底；普通问句不跳。
+            target = page_registry.detect_navigation_intent(text)
+            if target:
+                logger.info("doubao navigation intent target=%s", target)
+                await self._tool_open_page(target, "语音指令直接跳转")
+            if not self.native_response_events:
+                await self._state("thinking")
             return
         if kind == "conversation.item.input_audio_transcription.failed":
             await self._ui(
@@ -831,14 +1088,37 @@ class DoubaoBridge:
             )
             return
         if kind == "response.output_audio.started":
+            upstream_response_id = str(event.get("response_id") or "")
+            if self.native_response_events and self.response_active:
+                # response.created 已经推进了 UI；TTS started 只代表首段音频就绪。
+                logger.info("doubao audio started turn=%s", self.response_id)
+                return
+            response_id = upstream_response_id or self.response_id
+            if self._is_canceled(response_id) or self._is_canceled(upstream_response_id):
+                # 已被打断的 response 又发 started：保持静音，等上游回 canceled/done。
+                return
             self.response_active = True
+            self.response_id = response_id
             self.first_audio_at = 0.0
             self.audio_chars = 0
-            logger.info("doubao audio started response=%s", event.get("response_id"))
-            await self._state("speaking")
+            self.barge_speech_frames = 0
+            logger.info("doubao audio started response=%s", response_id)
+            await self._state("speaking", response_id)
             return
         if kind == "response.output_audio.delta":
-            if not self.response_active:
+            response_id = (
+                self.response_id
+                if self.native_response_events
+                else str(event.get("response_id") or self.response_id or "")
+            )
+            if not self.response_active or self._is_canceled(response_id):
+                return
+            if (
+                not self.native_response_events
+                and self.response_id
+                and response_id
+                and response_id != self.response_id
+            ):
                 return
             delta = str(event.get("delta") or "")
             if delta:
@@ -849,25 +1129,68 @@ class DoubaoBridge:
                     {
                         "type": "audio",
                         "delta": delta,
-                        "response_id": event.get("response_id"),
+                        "response_id": response_id,
                         "sample_rate": DOUBAO_OUTPUT_RATE,
                     }
                 )
             return
         if kind == "response.output_audio.done":
+            response_id = (
+                self.response_id or str(event.get("response_id") or "")
+                if self.native_response_events
+                else str(event.get("response_id") or self.response_id or "")
+            )
+            if self._is_canceled(response_id):
+                return
+            if not self.native_response_events and not self.response_active:
+                return
+            if (
+                not self.native_response_events
+                and self.response_id
+                and response_id
+                and response_id != self.response_id
+            ):
+                return
             self.response_active = False
             logger.info("doubao audio done chars=%s", self.audio_chars)
-            await self._ui({"type": "audio_done", "response_id": event.get("response_id")})
-            await self._state("listening")
+            await self._ui({"type": "audio_done", "response_id": response_id})
+            if not self.native_response_events:
+                self.response_id = ""
+                await self._state("listening")
+            # 1.3 的 response.done 才负责把 UI 切回 listening；音频本地播完由播放器判断。
             return
         if kind == "response.canceled":
+            response = event.get("response") if isinstance(event.get("response"), dict) else {}
+            response_id = str(
+                event.get("response_id")
+                or response.get("id")
+                or self.response_id
+                or event.get("question_id")
+                or ""
+            )
+            logger.info("doubao response canceled turn=%s", response_id)
             self.response_active = False
-            await self._ui({"type": "audio_clear"})
+            self.response_id = ""
+            self._mark_canceled(response_id)
+            await self._ui({"type": "audio_clear", "response_id": response_id})
             await self._state("listening")
+            await self._flush_session_config()
             return
         if kind == "response.done":
+            response = event.get("response") if isinstance(event.get("response"), dict) else {}
+            done_id = str(response.get("id") or event.get("response_id") or "")
+            if (
+                not self.native_response_events
+                and self.response_id
+                and done_id
+                and done_id != self.response_id
+            ):
+                return
             self.response_active = False
+            if not self.native_response_events:
+                self.response_id = ""
             await self._state("listening")
+            await self._flush_session_config()
             return
         if kind == "response.function_call_arguments.done":
             await self._start_tool_call(event)
@@ -893,6 +1216,10 @@ class DoubaoBridge:
             pending.append((call_id, name, _parse_tool_arguments(item.get("arguments"))))
         if not pending:
             return
+        logger.info(
+            "doubao tool calls=%s",
+            ",".join(name for _, name, _ in pending),
+        )
         for call_id, name, _ in pending:
             await self._ui(
                 {
@@ -935,6 +1262,10 @@ class DoubaoBridge:
                     _clip(args.get("page"), 32),
                     _clip(args.get("reason"), 200),
                 )
+            elif name == "set_theme":
+                output = await self._tool_set_theme(_clip(args.get("target"), 12))
+            elif name == "end_conversation":
+                output = await self._tool_end_conversation()
             else:
                 output = "未知工具，请重新询问用户。"
         except asyncio.CancelledError:
@@ -1029,17 +1360,49 @@ class DoubaoBridge:
             return "目标页面不存在。可用页面：新建实验、数据识别、实验档案、工作台、语音实验台。"
         self.page = page
         self.pending_page = target_id
-        await self._ui(
-            {
-                "type": "navigate",
-                "page": target_id,
-                "label": str(page.get("label") or ""),
-                "path": str(page.get("path") or ""),
-                "reason": reason,
-            }
+        now = time.monotonic()
+        duplicate = (
+            target_id == self.last_nav_target and now - self.last_nav_at < 2.5
         )
-        await self._push_session_config()
+        self.last_nav_target = target_id
+        self.last_nav_at = now
+        logger.info(
+            "doubao open_page target=%s duplicate=%s reason=%s",
+            target_id,
+            duplicate,
+            reason[:60],
+        )
+        if not duplicate:
+            await self._ui(
+                {
+                    "type": "navigate",
+                    "page": target_id,
+                    "label": str(page.get("label") or ""),
+                    "path": str(page.get("path") or ""),
+                    "reason": reason,
+                }
+            )
+        if self.response_active:
+            self.config_dirty = True
+        else:
+            await self._push_session_config()
         return page_registry.open_page_result(target_id)
+
+    async def _tool_set_theme(self, target: str) -> str:
+        """把主题切换指令下发给浏览器，浏览器用原生 View Transition 切换深浅色。"""
+        target = target if target in ("dark", "light", "toggle") else "toggle"
+        await self._ui({"type": "set_theme", "target": target})
+        label = {"dark": "深色", "light": "浅色", "toggle": "主题"}[target]
+        return f"已请求切换为{label}，浏览器会立即生效。"
+
+    async def _tool_end_conversation(self) -> str:
+        """请求结束对话：只发确认指令给浏览器，由用户二次确认后才真正关闭。"""
+        now = time.monotonic()
+        if now - self.last_end_at < 5.0:
+            return "已请求用户确认结束对话，请等待用户确认。"
+        self.last_end_at = now
+        await self._ui({"type": "end_conversation"})
+        return "已请求用户确认结束对话，请等待用户确认，不要重复请求。"
 
     async def _send_form_state(self, state: dict[str, Any]) -> None:
         await self._ui(
@@ -1180,8 +1543,8 @@ def _is_ip_literal(host: str) -> bool:
         return False
 
 
-async def _pick_upstream_host(url: str) -> str | None:
-    """挑一个真正能建立 TCP 的上游地址；拿不到时返回 None（走默认解析）。"""
+async def _pick_upstream_host(url: str, *, force: bool = False) -> str | None:
+    """挑一个真正能建立 TCP 的上游地址；拿不到时回退旧缓存，否则返回 None。"""
     parts = urlsplit(url)
     host = parts.hostname or ""
     if not host or _is_ip_literal(host):
@@ -1189,20 +1552,20 @@ async def _pick_upstream_host(url: str) -> str | None:
     port = parts.port or (443 if parts.scheme in ("wss", "https") else 80)
     now = time.monotonic()
     cached = _upstream_host_cache.get(host)
-    if cached and now - cached[1] < DOUBAO_CONNECT_CACHE_SECONDS:
+    if cached and not force and now - cached[1] < DOUBAO_CONNECT_CACHE_SECONDS:
         return cached[0]
 
     try:
         infos = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except OSError:
-        return None
+        return cached[0] if cached else None
     addresses: list[str] = []
     for info in infos:
         ip = info[4][0]
         if ip not in addresses:
             addresses.append(ip)
     if not addresses:
-        return None
+        return cached[0] if cached else None
 
     async def _probe(ip: str) -> bool:
         try:
@@ -1224,7 +1587,8 @@ async def _pick_upstream_host(url: str) -> str | None:
             _upstream_host_cache[host] = (ip, now)
             return ip
     logger.warning("doubao upstream: no reachable address among %s", addresses)
-    return None
+    # 探测全部失败时回退旧缓存（即使已过期），优先沿用上一次成功的地址。
+    return cached[0] if cached else None
 
 
 @app.websocket("/api/voice/stream")

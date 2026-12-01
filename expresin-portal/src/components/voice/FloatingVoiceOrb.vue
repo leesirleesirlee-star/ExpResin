@@ -20,7 +20,13 @@ import {
   voiceLabel,
   voicePrefs,
 } from '../../data/voicePrefs.js'
-import { PAGE_CATALOG, syncRoutePage, voicePage, voicePagePayload } from '../../data/voicePages.js'
+import {
+  onVoiceEvent,
+  PAGE_CATALOG,
+  syncRoutePage,
+  voicePage,
+  voicePagePayload,
+} from '../../data/voicePages.js'
 import { useTheme } from '../../composables/useTheme.js'
 import { useI18n } from '../../composables/useI18n.js'
 import { useToast } from '../../composables/useToast.js'
@@ -157,6 +163,8 @@ let renderer = null
 let raf = 0
 let lastFrame = 0
 let disposed = false
+let lastLevelAt = 0
+let cachedLevels = { input: 0, output: 0 }
 let resizeObserver = null
 let holdTimer = 0
 let suppressClick = false
@@ -167,6 +175,7 @@ let dragging = false
 let moved = false
 let pageHoldTimer = 0
 let pageHoldStart = null
+let rendererIdle = 0
 
 let voiceClient = null
 let voiceConnecting = null
@@ -298,7 +307,12 @@ function frame(now) {
   if (!lastFrame) lastFrame = now
   const dt = Math.min(0.05, Math.max(0, (now - lastFrame) / 1000))
   lastFrame = now
-  const levels = voiceClient?.getLevels?.() || { input: 0, output: 0 }
+  // 电平采样 30fps 足够，WebGL 渲染仍每帧跑（60fps），保留玻璃球的灵动。
+  if (now - lastLevelAt >= 33) {
+    lastLevelAt = now
+    cachedLevels = voiceClient?.getLevels?.() || { input: 0, output: 0 }
+  }
+  const levels = cachedLevels
   const bands = {
     low: holding.value ? 0.14 : 0.03 + (levels.input || 0) * 0.5,
     mid: 0.02 + (levels.output || 0) * 0.4,
@@ -308,6 +322,19 @@ function frame(now) {
   channels.audio = bands
   renderer.setFrame(channels, now / 1000)
   renderer.render()
+}
+
+/** 空闲帧再建 GL：路由过渡期间主线程要给语音和旧页卸载让路。 */
+function scheduleRendererInit() {
+  const start = () => {
+    rendererIdle = 0
+    if (!disposed) initRenderer()
+  }
+  if (typeof window.requestIdleCallback === 'function') {
+    rendererIdle = window.requestIdleCallback(start, { timeout: 600 })
+    return
+  }
+  rendererIdle = window.setTimeout(start, 220)
 }
 
 async function initRenderer() {
@@ -1028,7 +1055,9 @@ watch(hidden, (value) => {
 onMounted(() => {
   syncRoutePage(route.name)
   pos.value = loadPos()
-  initRenderer()
+  // 语音驱动的跳页：旧页刚销毁 WebGL、新页在做过渡和离屏渲染，主线程最紧张。
+  // 小球自己的 GL 初始化挪到过渡后的空闲帧，否则正好卡在对方说话时会造成断音。
+  scheduleRendererInit()
   // 语音跳页过来的活动会话：接管状态与麦克风，用户可以直接继续说。
   if (isVoiceLive()) {
     voiceClient = getVoiceClient()
@@ -1045,8 +1074,23 @@ onMounted(() => {
   window.addEventListener('resize', onResize)
 })
 
+// 全局确认框点「确认结束」后，语音运行时已关闭连接；
+// 这里复位小球的本地状态并收起面板（与 onClose 处理保持一致）。
+const offVoiceEnded = onVoiceEvent((type) => {
+  if (type !== 'voice_ended') return
+  voiceClient = null
+  micOn.value = false
+  voiceState.value = 'idle'
+  closeVoicePanel()
+})
+
 onBeforeUnmount(() => {
   disposed = true
+  if (rendererIdle) {
+    if (typeof window.cancelIdleCallback === 'function') window.cancelIdleCallback(rendererIdle)
+    else window.clearTimeout(rendererIdle)
+    rendererIdle = 0
+  }
   cancelAnimationFrame(raf)
   window.clearTimeout(holdTimer)
   window.clearTimeout(pageHoldTimer)
@@ -1061,6 +1105,7 @@ onBeforeUnmount(() => {
   // 只撤销本页绑定：语音连接归全局运行时所有，页面切换不能把它关掉。
   unbindVoice?.()
   unbindVoice = null
+  offVoiceEnded()
   voiceClient = null
   try { window.speechSynthesis?.cancel() } catch { /* ignore */ }
   renderer?.destroy()

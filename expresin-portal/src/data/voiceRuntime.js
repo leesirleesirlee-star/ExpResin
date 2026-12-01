@@ -42,8 +42,10 @@ export const transcript = reactive([])
 let client = null
 let connecting = null
 let handlers = null
-let handoff = false
 let seq = 0
+/** sendPage 去重：同一次跳页会被多个 watcher 重复上报。 */
+let lastPageKey = ''
+let lastPageAt = 0
 
 function fan(name, ...args) {
   try {
@@ -104,10 +106,6 @@ export function bind(next) {
   return () => {
     if (handlers === target) handlers = null
   }
-}
-
-export function markHandoff() {
-  handoff = true
 }
 
 function resolveWsUrl(raw) {
@@ -194,7 +192,7 @@ export async function open({ sessionId = '', page = null, voice = '', speed = 0,
       voiceRuntime.model = credentials.model || ''
 
       const instance = new StepFunRealtimeClient({
-        speed,
+        speed: targetSpeed,
         inputSampleRate: Number(credentials.input_rate) || 24000,
         fullDuplex: Boolean(credentials.full_duplex),
         serverSpeed: Boolean(credentials.full_duplex) && credentials.provider === 'doubao',
@@ -229,6 +227,14 @@ export async function open({ sessionId = '', page = null, voice = '', speed = 0,
           emitVoiceEvent('page_state', message)
           fan('onPageState', message)
         },
+        onSetTheme: (message) => {
+          emitVoiceEvent('set_theme', message)
+          fan('onSetTheme', message)
+        },
+        onEndConversation: (message) => {
+          emitVoiceEvent('end_conversation', message)
+          fan('onEndConversation', message)
+        },
         onError: (message) => {
           voiceRuntime.error = message || ''
           fan('onError', message)
@@ -252,6 +258,8 @@ export async function open({ sessionId = '', page = null, voice = '', speed = 0,
       voiceRuntime.voice = targetVoice
       voiceRuntime.status = 'live'
       voiceRuntime.pageId = page?.id || ''
+      lastPageKey = ''
+      lastPageAt = 0
       sendPage(page, sid)
 
       if (autoMic) {
@@ -281,8 +289,15 @@ export async function open({ sessionId = '', page = null, voice = '', speed = 0,
 /** 切换页面上下文（不重连）：决定提示词、工具集和写入目标。 */
 export function sendPage(page, sessionId = voiceRuntime.sessionId) {
   if (!client?.ready) return false
+  // 一次路由切换会同时触发路由 watch、页面登记 watch 和 orb 挂载，重复上报会让
+  // 语音桥连发 page_state / session.update。这里对同一页面做 1.2s 去重。
+  const key = `${page?.id || ''}|${page?.path || ''}|${sessionId || ''}`
+  const now = Date.now()
+  if (key === lastPageKey && now - lastPageAt < 1200) return true
   const ok = client.sendPage(page, sessionId)
   if (ok) {
+    lastPageKey = key
+    lastPageAt = now
     voiceRuntime.pageId = page?.id || voiceRuntime.pageId
     // 页面会话变化时，语音写入目标随之更新（例如切到另一份实验草稿）。
     if (sessionId) voiceRuntime.sessionId = sessionId
@@ -334,7 +349,6 @@ export async function reconnect({ voice = '', speed = 0, page = undefined, autoM
 }
 
 export function close() {
-  handoff = false
   try {
     client?.close()
   } catch {
@@ -345,9 +359,6 @@ export function close() {
   voiceRuntime.voice = ''
   voiceRuntime.status = 'idle'
   voiceRuntime.micOn = false
-}
-
-/** 只有「语音驱动的跳页」才保留连接；用户主动离开语音页面时交给调用方 close()。 */
-export function isHandoff() {
-  return handoff
+  lastPageKey = ''
+  lastPageAt = 0
 }

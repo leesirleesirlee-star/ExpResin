@@ -270,6 +270,9 @@ def tools_for(page: dict[str, Any] | None) -> tuple[str, ...]:
         names.append("record_experiment_details")
     names.append("ask_deepseek")
     names.append("open_page")
+    # 主题切换与结束对话是全局能力，所有页面都声明，与表单/状态能力无关。
+    names.append("set_theme")
+    names.append("end_conversation")
     return tuple(names)
 
 
@@ -308,6 +311,8 @@ def _capability_text(profile: dict[str, Any]) -> str:
     parts.append(
         "可以用 open_page 带用户切换页面（新建实验、数据识别、实验档案、工作台、语音实验台）"
     )
+    parts.append("可以用 set_theme 切换深色或浅色主题")
+    parts.append("用户要结束对话时先调用 end_conversation，等用户二次确认")
     return "；".join(parts) + "。"
 
 
@@ -343,6 +348,71 @@ OPEN_PAGE_TOOL: dict[str, Any] = {
         "required": ["page"],
     },
 }
+
+
+_NAV_VERBS = (
+    "带我去",
+    "带我到",
+    "带我去一下",
+    "跳到",
+    "跳转到",
+    "切换到",
+    "切到",
+    "打开",
+    "进入",
+    "前往",
+    "回到",
+    "返回",
+    "去",
+    "到",
+)
+_NAV_NEGATIVE = (
+    "不要",
+    "不用",
+    "不想",
+    "先不",
+    "不需要",
+    "别去",
+    "别打开",
+    "别跳",
+    "别切",
+    "别进",
+)
+_NAV_TARGETS: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("新建实验", "新建页面", "新建页", "实验页", "setup"), "setup"),
+    (("数据识别", "识别结果", "识别页", "recognize"), "recognize"),
+    (("实验档案", "归档页", "档案页", "archive"), "archive"),
+    (("工作台", "首页", "主页", "home"), "home"),
+    (("语音实验台", "语音台", "jarvis"), "jarvis"),
+)
+_DIRECT_NAV_PHRASES: tuple[tuple[str, str], ...] = (
+    ("正式填表", "setup"),
+    ("重开一份", "setup"),
+    ("开始新建实验", "setup"),
+)
+
+
+def detect_navigation_intent(text: str) -> str:
+    """从明确的语音指令里识别跳页目标。
+
+    只处理「去/打开/跳到 + 页面」这类命令；问题句、否定句不跳，避免把
+    「新建实验页在哪里」「不要打开档案」误判成导航。
+    """
+    clean = str(text or "").strip()
+    if not clean or any(word in clean for word in _NAV_NEGATIVE):
+        return ""
+    if any(word in clean for word in ("怎么", "如何", "为什么", "在哪", "哪里")):
+        return ""
+    for phrase, target in _DIRECT_NAV_PHRASES:
+        if phrase in clean:
+            return target
+    has_verb = any(verb in clean for verb in _NAV_VERBS)
+    if not has_verb:
+        return ""
+    for aliases, target in _NAV_TARGETS:
+        if any(alias in clean for alias in aliases):
+            return target
+    return ""
 
 
 def open_page_result(target: str) -> str:

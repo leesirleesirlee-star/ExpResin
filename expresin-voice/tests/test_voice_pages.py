@@ -19,7 +19,10 @@ class PageRegistryTest(unittest.TestCase):
         self.assertEqual(page["label"], "管理员")
         self.assertFalse(page["can_record"])
         self.assertFalse(page["can_read_status"])
-        self.assertEqual(pages.tools_for(page), ("ask_deepseek", "open_page"))
+        self.assertEqual(
+            pages.tools_for(page),
+            ("ask_deepseek", "open_page", "set_theme", "end_conversation"),
+        )
 
     def test_normalize_accepts_string_and_ignores_browser_labels(self) -> None:
         page = pages.normalize_page("SETUP")
@@ -37,6 +40,8 @@ class PageRegistryTest(unittest.TestCase):
                 "record_experiment_details",
                 "ask_deepseek",
                 "open_page",
+                "set_theme",
+                "end_conversation",
             ),
         )
         instructions = pages.build_instructions(page)
