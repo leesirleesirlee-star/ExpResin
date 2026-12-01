@@ -1,7 +1,7 @@
 # ExpResin
 
 AI-assisted digitalization pipeline for ion-exchange resin experiments (AI4S).
-From raw Excel workbooks to structured experiment archives and template-based
+From raw Excel/CSV tables to structured experiment archives and template-based
 Excel exports — **recognize → canonicalize → archive → export**.
 
 This repository ships **source code and documents only**. Real experiment
@@ -58,7 +58,8 @@ directories are needed to build or start the stack.
   An admin console lists all users and experiments; the seeded admin is forced
   to change its password on first login.
 - **Table recognition**: header detection, block segmentation, column mapping
-  with confidence scores; human review before archiving.
+  with confidence scores; human review before archiving. Uploads accept both
+  Excel (`.xlsx`/`.xls`/`.xlsm`) and CSV (`.csv`, UTF-8/GBK/UTF-16 auto-detected).
 - **Canonical long table**: data values are always re-read from the raw workbook
   (`data_only=True`), never stitched from recognition snapshots.
 - **Record templates & export**: one-click Excel export per experiment type
