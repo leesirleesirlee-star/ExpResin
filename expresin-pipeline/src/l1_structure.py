@@ -496,10 +496,54 @@ def parse_sheet(ws, sheet_index: int) -> SheetStructure:
     return sheet
 
 
+def _coerce_cell(raw: str) -> Any:
+    """把 CSV 单元格字符串还原为 None / 数字 / 字符串，保持与 Excel 单元格类型一致。"""
+    s = raw.strip()
+    if s == "":
+        return None
+    if _NUM_RE.match(s):
+        try:
+            return int(s) if re.match(r"^[+-]?\d+$", s) else float(s)
+        except ValueError:
+            return raw
+    return raw
+
+
+def _read_csv_rows(path: Path) -> list[list[Any]]:
+    """读取 CSV，自动探测 UTF-8(BOM) / GB18030 / UTF-16 编码。"""
+    import csv
+    import io
+
+    raw = path.read_bytes()
+    text: str | None = None
+    for enc in ("utf-8-sig", "gb18030", "utf-16"):
+        try:
+            text = raw.decode(enc)
+            break
+        except (UnicodeDecodeError, UnicodeError):
+            continue
+    if text is None:
+        text = raw.decode("utf-8", errors="replace")
+    return [list(row) for row in csv.reader(io.StringIO(text))]
+
+
+def _csv_to_workbook(path: Path) -> openpyxl.Workbook:
+    """把 CSV 读成内存中的 openpyxl Workbook，复用同一套结构解析逻辑。"""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Record"
+    for row in _read_csv_rows(path):
+        ws.append([_coerce_cell(v) for v in row])
+    return wb
+
+
 def parse_workbook(path: str | Path) -> WorkbookStructure:
-    """解析整个工作簿为结构化描述。"""
+    """解析整个工作簿为结构化描述（支持 .xlsx/.xls/.xlsm 与 .csv）。"""
     p = Path(path)
-    wb = openpyxl.load_workbook(p, data_only=True)
+    if p.suffix.lower() == ".csv":
+        wb = _csv_to_workbook(p)
+    else:
+        wb = openpyxl.load_workbook(p, data_only=True)
     try:
         sheets = [parse_sheet(ws, i) for i, ws in enumerate(wb.worksheets)]
     finally:

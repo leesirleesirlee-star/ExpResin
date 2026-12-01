@@ -913,7 +913,7 @@ async def upload(
     )
 
     recognized = {"source": {"file": original_name, "sha256": sha}, "regions": []}
-    if analyze and dest.suffix.lower() in (".xlsx", ".xls", ".xlsm"):
+    if analyze and dest.suffix.lower() in (".xlsx", ".xls", ".xlsm", ".csv"):
         cached_file = cache_path(sha, sheet)
         cached = None
         if cached_file.exists():
